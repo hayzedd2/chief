@@ -171,29 +171,38 @@ export interface ToolRegistry {
 export function createToolRegistry(workspaceRoot: string): ToolRegistry {
   const root = path.resolve(workspaceRoot);
 
+  const relativePath = (description: string) =>
+    z
+      .string()
+      .min(1)
+      .describe(
+        `${description} Relative to ./workspace, e.g. "hello.ts" (no workspace/ prefix).`,
+      );
+
   const listDirSchema = z.object({
-    path: z.string().min(1).default('.'),
+    path: relativePath('Directory to list.').default('.'),
   });
 
   const readFileSchema = z.object({
-    path: z.string().min(1),
+    path: relativePath('File to read.'),
   });
 
   const writeFileSchema = z.object({
-    path: z.string().min(1),
-    content: z.string(),
+    path: relativePath('File to write.'),
+    content: z.string().describe('Complete file content.'),
   });
 
   const editFileSchema = z.object({
-    path: z.string().min(1),
-    old: z.string().min(1),
-    new: z.string(),
+    path: relativePath('File to edit.'),
+    old: z.string().min(1).describe('Exact text to replace; must occur once in the file.'),
+    new: z.string().describe('Replacement text.'),
   });
 
   const tools: ToolDef[] = [
     {
       name: 'list_dir',
-      description: 'List files and folders in a workspace directory. Use "." for the workspace root.',
+      description:
+        'List files and folders in a workspace directory. Paths are relative to ./workspace; use "." for the root.',
       schema: listDirSchema,
       example: 'list_dir({"path":"."})',
       needsPermission: () => false,
@@ -225,7 +234,7 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
     {
       name: 'read_file',
       description:
-        'Read a UTF-8 text file from the workspace. Output is truncated to 20,000 characters.',
+        'Read a UTF-8 text file in ./workspace. Use a path like "hello.ts", not "workspace/hello.ts". Output is truncated to 20,000 characters.',
       schema: readFileSchema,
       example: 'read_file({"path":"hello.ts"})',
       needsPermission: () => false,
@@ -251,7 +260,7 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
     {
       name: 'write_file',
       description:
-        'Create or overwrite a UTF-8 text file in the workspace. Provide the complete file content.',
+        'Create or overwrite a UTF-8 text file in ./workspace. Use a path like "hello.ts", not "workspace/hello.ts". Provide the complete file content.',
       schema: writeFileSchema,
       example: 'write_file({"path":"hello.ts","content":"console.log(\'hello\')\\n"})',
       needsPermission: () => true,
@@ -275,7 +284,7 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
     {
       name: 'edit_file',
       description:
-        'Replace an exact piece of text in a workspace file. old must match exactly once. Read the file before editing.',
+        'Replace an exact piece of text in a file in ./workspace. Use a path like "hello.ts", not "workspace/hello.ts". old must match exactly once; read the file before editing.',
       schema: editFileSchema,
       example:
         'edit_file({"path":"hello.ts","old":"console.log(\'hello\')","new":"console.log(\'hello\', name)"})',
