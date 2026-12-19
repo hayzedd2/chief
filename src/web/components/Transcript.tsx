@@ -1,8 +1,8 @@
 import { AssistantMessage } from '@/components/AssistantMessage';
+import { ToolGroup } from '@/components/ToolGroup';
 import { UserMessage } from '@/components/UserMessage';
 import { Alert } from '@/components/ui/alert';
 import { Separator } from '@/components/ui/separator';
-import { groupLabel, isGroupRunning } from '@/lib/grouping';
 import type { DisplayItem } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -36,8 +36,8 @@ export function Transcript({ items, active }: TranscriptProps) {
             );
           case 'toolGroup':
             return (
-              <div key={item.id} className={cn(wrapperClass, 'text-sm text-muted-foreground')}>
-                {isGroupRunning(item) ? 'Using...' : groupLabel(item.calls)}
+              <div key={item.id} className={wrapperClass}>
+                <ToolGroup group={item} />
               </div>
             );
           case 'error':
