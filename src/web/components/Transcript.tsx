@@ -1,53 +1,56 @@
+import { AssistantMessage } from '@/components/AssistantMessage';
+import { UserMessage } from '@/components/UserMessage';
 import { Alert } from '@/components/ui/alert';
 import { Separator } from '@/components/ui/separator';
 import { groupLabel, isGroupRunning } from '@/lib/grouping';
 import type { DisplayItem } from '@/lib/types';
+import { cn } from '@/lib/utils';
 
 interface TranscriptProps {
   items: DisplayItem[];
   active: boolean;
 }
 
-/**
- * Temporary transcript scaffold for step 1. Message, tool-group, and
- * permission renderers replace these placeholders in the next steps.
- */
+function itemSpacing(type: DisplayItem['type']): string {
+  return type === 'user' || type === 'divider' ? 'mt-9' : 'mt-5';
+}
+
 export function Transcript({ items, active }: TranscriptProps) {
   return (
-    <div className="flex flex-col gap-6">
-      {items.map((item) => {
+    <div className="flex flex-col">
+      {items.map((item, index) => {
+        const wrapperClass = cn(index > 0 && itemSpacing(item.type));
+
         switch (item.type) {
           case 'user':
             return (
-              <div key={item.id} className="flex justify-end">
-                <div className="max-w-[80%] rounded-2xl bg-muted px-4 py-2.5 text-sm leading-relaxed break-words whitespace-pre-wrap">
-                  {item.text}
-                </div>
+              <div key={item.id} className={wrapperClass}>
+                <UserMessage text={item.text} />
               </div>
             );
           case 'assistant':
             return (
-              <div key={item.id} className="text-sm leading-relaxed whitespace-pre-wrap">
-                {item.text}
+              <div key={item.id} className={wrapperClass}>
+                <AssistantMessage text={item.text} />
               </div>
             );
           case 'toolGroup':
             return (
-              <div key={item.id} className="text-sm text-muted-foreground">
+              <div key={item.id} className={cn(wrapperClass, 'text-sm text-muted-foreground')}>
                 {isGroupRunning(item) ? 'Using...' : groupLabel(item.calls)}
               </div>
             );
           case 'error':
             return (
-              <Alert key={item.id} variant="destructive">
-                {item.message}
-              </Alert>
+              <div key={item.id} className={wrapperClass}>
+                <Alert variant="destructive">{item.message}</Alert>
+              </div>
             );
           case 'divider':
             return (
-              <div key={item.id} className="flex items-center gap-3">
+              <div key={item.id} className={cn(wrapperClass, 'flex items-center gap-3')}>
                 <Separator className="flex-1" />
-                <span className="text-xs text-muted-foreground">{item.label}</span>
+                <span className="text-xs font-medium text-muted-foreground">{item.label}</span>
                 <Separator className="flex-1" />
               </div>
             );
@@ -55,8 +58,14 @@ export function Transcript({ items, active }: TranscriptProps) {
       })}
 
       {active ? (
-        <div className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
-          <span className="size-1.5 animate-pulse rounded-full bg-muted-foreground" />
+        <div
+          className={cn(
+            'flex items-center gap-2 text-xs text-muted-foreground',
+            items.length > 0 && 'mt-5',
+          )}
+          role="status"
+        >
+          <span className="size-1.5 animate-pulse rounded-full bg-muted-foreground" aria-hidden="true" />
           Working...
         </div>
       ) : null}

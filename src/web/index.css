@@ -153,3 +153,83 @@
   scrollbar-width: thin;
   scrollbar-color: color-mix(in oklch, var(--foreground) 18%, transparent) transparent;
 }
+
+@layer components {
+  .markdown-content :not(pre) > code {
+    border-radius: calc(var(--radius) * 0.6);
+    background-color: color-mix(in oklch, var(--muted) 70%, transparent);
+    padding: 0.1rem 0.35rem;
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+    color: var(--foreground);
+  }
+
+  /* Monochrome syntax highlighting: neutral shades only. */
+  .hljs-comment,
+  .hljs-quote {
+    color: var(--muted-foreground);
+    font-style: italic;
+  }
+
+  .hljs-keyword,
+  .hljs-selector-tag,
+  .hljs-literal,
+  .hljs-name {
+    color: var(--foreground);
+    font-weight: 600;
+  }
+
+  .hljs-string,
+  .hljs-doctag,
+  .hljs-regexp,
+  .hljs-addition,
+  .hljs-attribute,
+  .hljs-meta .hljs-string {
+    color: color-mix(in oklch, var(--foreground) 78%, var(--muted-foreground));
+  }
+
+  .hljs-number,
+  .hljs-symbol,
+  .hljs-bullet,
+  .hljs-variable,
+  .hljs-template-variable,
+  .hljs-link,
+  .hljs-selector-id,
+  .hljs-selector-class {
+    color: color-mix(in oklch, var(--foreground) 88%, var(--muted-foreground));
+  }
+
+  .hljs-title,
+  .hljs-section,
+  .hljs-title.function_,
+  .hljs-title.class_ {
+    color: var(--foreground);
+    font-weight: 600;
+  }
+
+  .hljs-type,
+  .hljs-built_in,
+  .hljs-class .hljs-title {
+    color: color-mix(in oklch, var(--foreground) 90%, var(--muted-foreground));
+  }
+
+  .hljs-attr,
+  .hljs-property,
+  .hljs-params {
+    color: color-mix(in oklch, var(--foreground) 82%, var(--muted-foreground));
+  }
+
+  .hljs-meta,
+  .hljs-tag,
+  .hljs-punctuation {
+    color: var(--muted-foreground);
+  }
+
+  .hljs-emphasis {
+    font-style: italic;
+  }
+
+  .hljs-strong {
+    font-weight: 600;
+  }
+}
