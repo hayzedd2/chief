@@ -1,0 +1,274 @@
+import { describe, expect, it } from 'vitest';
+import {
+  groupEvents,
+  groupLabel,
+  hasPendingPermission,
+  isGroupRunning,
+  toolDisplayName,
+} from '../../src/web/lib/grouping';
+import type { ToolGroupDisplayItem, UiEvent } from '../../src/web/lib/types';
+
+const start = (id: string, name: string, args: unknown = {}): UiEvent => ({
+  type: 'tool_start',
+  id,
+  name,
+  args,
+});
+
+const result = (id: string, ok: boolean, output: string): UiEvent => ({
+  type: 'tool_result',
+  id,
+  ok,
+  output,
+});
+
+const permission = (id: string, name: string, preview = ''): UiEvent => ({
+  type: 'permission_request',
+  id,
+  name,
+  preview,
+});
+
+function firstGroup(events: UiEvent[]): ToolGroupDisplayItem {
+  const item = groupEvents(events).find((entry) => entry.type === 'toolGroup');
+  if (!item || item.type !== 'toolGroup') throw new Error('expected a tool group');
+  return item;
+}
+
+describe('groupEvents', () => {
+  it('groups consecutive tool calls and tracks running, success, and error status', () => {
+    const events: UiEvent[] = [
+      { type: 'user_message', text: 'List and read' },
+      start('a', 'list_dir', { path: '.' }),
+      result('a', true, 'hello.ts'),
+      start('b', 'read_file', { path: 'missing.ts' }),
+      result('b', false, 'File not found: missing.ts'),
+      { type: 'done' },
+    ];
+
+    const items = groupEvents(events);
+    expect(items.map((item) => item.type)).toEqual(['user', 'toolGroup']);
+
+    const group = firstGroup(events);
+    expect(group.id).toBe('group-a');
+    expect(group.calls).toEqual([
+      {
+        id: 'a',
+        name: 'list_dir',
+        args: { path: '.' },
+        status: 'success',
+        result: { ok: true, output: 'hello.ts' },
+        permission: null,
+      },
+      {
+        id: 'b',
+        name: 'read_file',
+        args: { path: 'missing.ts' },
+        status: 'error',
+        result: { ok: false, output: 'File not found: missing.ts' },
+        permission: null,
+      },
+    ]);
+    expect(isGroupRunning(group)).toBe(false);
+  });
+
+  it('marks a call as running until its result arrives', () => {
+    const group = firstGroup([start('a', 'read_file', { path: 'a.ts' })]);
+    expect(group.calls[0]!.status).toBe('running');
+    expect(group.calls[0]!.result).toBeNull();
+    expect(isGroupRunning(group)).toBe(true);
+  });
+
+  it('breaks a group at assistant text and starts a new one for the next call', () => {
+    const events: UiEvent[] = [
+      start('a', 'read_file', { path: 'a.ts' }),
+      result('a', true, 'a'),
+      { type: 'assistant_text', text: 'I read the file.' },
+      start('b', 'list_dir', { path: '.' }),
+      result('b', true, 'a.ts'),
+    ];
+
+    const items = groupEvents(events);
+    expect(items.map((item) => item.type)).toEqual(['toolGroup', 'assistant', 'toolGroup']);
+
+    const groups = items.filter(
+      (item): item is ToolGroupDisplayItem => item.type === 'toolGroup',
+    );
+    expect(groups).toHaveLength(2);
+    expect(groups[0]!.calls.map((call) => call.id)).toEqual(['a']);
+    expect(groups[1]!.calls.map((call) => call.id)).toEqual(['b']);
+    expect(groups[1]!.id).toBe('group-b');
+  });
+
+  it.each([
+    ['user message', { type: 'user_message', text: 'Next' } satisfies UiEvent],
+    ['compacted divider', { type: 'compacted' } satisfies UiEvent],
+    ['error', { type: 'error', message: 'Boom' } satisfies UiEvent],
+  ])('breaks a group at a %s', (_name, breaker) => {
+    const items = groupEvents([
+      start('a', 'read_file', { path: 'a.ts' }),
+      breaker,
+      start('b', 'read_file', { path: 'b.ts' }),
+    ]);
+
+    expect(items.map((item) => item.type)).toEqual([
+      'toolGroup',
+      breaker.type === 'user_message' ? 'user' : breaker.type === 'compacted' ? 'divider' : 'error',
+      'toolGroup',
+    ]);
+  });
+
+  it('keeps a pending permission group open and attaches the request to its call', () => {
+    const events: UiEvent[] = [
+      start('w1', 'write_file', { path: 'hello.ts', content: 'x' }),
+      permission('w1', 'write_file', 'Write hello.ts (1 line)\n+ x'),
+    ];
+
+    const group = firstGroup(events);
+    expect(group.calls).toHaveLength(1);
+    expect(group.calls[0]).toMatchObject({
+      id: 'w1',
+      name: 'write_file',
+      status: 'running',
+      result: null,
+      permission: {
+        state: 'pending',
+        preview: 'Write hello.ts (1 line)\n+ x',
+      },
+    });
+    expect(isGroupRunning(group)).toBe(true);
+    expect(hasPendingPermission(group)).toBe(true);
+  });
+
+  it('keeps a group unfinished after a deny decision until the tool result arrives', () => {
+    const events: UiEvent[] = [
+      start('w1', 'write_file', { path: 'hello.ts', content: 'x' }),
+      permission('w1', 'write_file'),
+      { type: 'permission_decision', id: 'w1', decision: 'deny' },
+    ];
+
+    let group = firstGroup(events);
+    expect(group.calls[0]!.permission).toMatchObject({
+      state: 'denied',
+      decision: 'deny',
+    });
+    expect(isGroupRunning(group)).toBe(true);
+    expect(hasPendingPermission(group)).toBe(false);
+
+    group = firstGroup([...events, result('w1', false, 'User denied this action.')]);
+    expect(group.calls[0]!.status).toBe('denied');
+    expect(group.calls[0]!.permission?.state).toBe('denied');
+    expect(isGroupRunning(group)).toBe(false);
+  });
+
+  it('resolves an allowed write and marks denial from the result output if the decision event is missed', () => {
+    const allowed = firstGroup([
+      start('w1', 'write_file', { path: 'a.ts', content: 'x' }),
+      permission('w1', 'write_file'),
+      { type: 'permission_decision', id: 'w1', decision: 'allow_once' },
+      result('w1', true, 'Wrote 1 character to a.ts (1 line).'),
+    ]);
+    expect(allowed.calls[0]!.permission).toMatchObject({
+      state: 'allowed',
+      decision: 'allow_once',
+    });
+    expect(allowed.calls[0]!.status).toBe('success');
+    expect(isGroupRunning(allowed)).toBe(false);
+
+    const deniedFirst = firstGroup([
+      start('w2', 'write_file', { path: 'b.ts', content: 'x' }),
+      permission('w2', 'write_file'),
+      result('w2', false, 'User denied this action.'),
+      { type: 'permission_decision', id: 'w2', decision: 'deny' },
+    ]);
+    expect(deniedFirst.calls[0]!.status).toBe('denied');
+    expect(deniedFirst.calls[0]!.permission).toMatchObject({
+      state: 'denied',
+      decision: 'deny',
+    });
+  });
+
+  it('creates a running call if a permission request arrives without tool_start', () => {
+    const group = firstGroup([permission('p1', 'edit_file', 'Edit a.ts')]);
+    expect(group.calls[0]).toMatchObject({
+      id: 'p1',
+      name: 'edit_file',
+      args: undefined,
+      status: 'running',
+      result: null,
+      permission: { state: 'pending', preview: 'Edit a.ts' },
+    });
+  });
+
+  it('ignores results for unknown calls and preserves item order for other events', () => {
+    const events: UiEvent[] = [
+      { type: 'user_message', text: 'Hello' },
+      result('ghost', true, 'ignored'),
+      { type: 'assistant_text', text: 'Hi' },
+      { type: 'compacted' },
+      { type: 'error', message: 'Something broke' },
+      { type: 'done' },
+    ];
+
+    expect(groupEvents(events).map((item) => item.type)).toEqual([
+      'user',
+      'assistant',
+      'divider',
+      'error',
+    ]);
+    expect(groupEvents(events)).toMatchObject([
+      { type: 'user', text: 'Hello' },
+      { type: 'assistant', text: 'Hi' },
+      { type: 'divider', label: 'Compacted' },
+      { type: 'error', message: 'Something broke' },
+    ]);
+  });
+});
+
+describe('groupLabel and toolDisplayName', () => {
+  const call = (id: string, name: string): ToolCallLike => ({
+    id,
+    name,
+    args: {},
+    status: 'success',
+    result: { ok: true, output: '' },
+    permission: null,
+  });
+
+  type ToolCallLike = ToolGroupDisplayItem['calls'][number];
+
+  it('formats "Used 3 Read, Write, Edit"', () => {
+    const calls = [
+      call('1', 'read_file'),
+      call('2', 'write_file'),
+      call('3', 'edit_file'),
+    ];
+    expect(groupLabel(calls)).toBe('Used 3 Read, Write, Edit');
+  });
+
+  it('uses unique names in first-use order while counting every call', () => {
+    const calls = [
+      call('1', 'read_file'),
+      call('2', 'read_file'),
+      call('3', 'list_dir'),
+      call('4', 'write_file'),
+      call('5', 'read_file'),
+    ];
+    expect(groupLabel(calls)).toBe('Used 5 Read, List, Write');
+  });
+
+  it('handles a group with a single repeated name', () => {
+    expect(groupLabel([call('1', 'read_file'), call('2', 'read_file')])).toBe('Used 2 Read');
+  });
+
+  it('maps known tools and humanizes future tool names', () => {
+    expect(toolDisplayName('list_dir')).toBe('List');
+    expect(toolDisplayName('read_file')).toBe('Read');
+    expect(toolDisplayName('write_file')).toBe('Write');
+    expect(toolDisplayName('edit_file')).toBe('Edit');
+    expect(toolDisplayName('shell')).toBe('Shell');
+    expect(toolDisplayName('web_fetch')).toBe('Web fetch');
+    expect(toolDisplayName('')).toBe('Tool');
+    expect(groupLabel([call('1', 'web_fetch')])).toBe('Used 1 Web fetch');
+  });
+});

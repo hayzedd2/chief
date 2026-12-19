@@ -1,0 +1,24 @@
+import { resolve } from 'node:path';
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+
+export default defineConfig({
+  plugins: [react(), tailwindcss()],
+  resolve: {
+    alias: {
+      '@': resolve(import.meta.dirname, './src/web'),
+    },
+  },
+  build: {
+    outDir: 'dist/ui',
+    emptyOutDir: true,
+  },
+  server: {
+    proxy: {
+      '/chat': 'http://localhost:8787',
+      '/approve': 'http://localhost:8787',
+      '/config': 'http://localhost:8787',
+    },
+  },
+});
