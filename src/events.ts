@@ -44,6 +44,23 @@ export interface DoneEvent {
   type: 'done';
 }
 
+export interface PermissionDecisionEvent {
+  type: 'permission_decision';
+  id: string;
+  decision: PermissionDecision;
+}
+
+export interface InterruptedEvent {
+  type: 'interrupted';
+}
+
+export interface UsageEvent {
+  type: 'usage';
+  promptTokens: number;
+  evalTokens: number;
+  totalTokens: number;
+}
+
 export type AgentEvent =
   | UserMessageEvent
   | AssistantTextEvent
@@ -53,3 +70,9 @@ export type AgentEvent =
   | CompactedEvent
   | ErrorEvent
   | DoneEvent;
+
+export type UiEvent =
+  | AgentEvent
+  | PermissionDecisionEvent
+  | InterruptedEvent
+  | UsageEvent;

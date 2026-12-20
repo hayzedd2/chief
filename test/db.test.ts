@@ -1,0 +1,280 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ChiefDatabase, openDatabase, resolveDbPath } from '../src/db.js';
+import type { UiEvent } from '../src/events.js';
+
+let root: string;
+let dbPath: string;
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), 'chief-db-'));
+  dbPath = path.join(root, 'nested', 'chief.db');
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+function timestampClock(): () => string {
+  let tick = 0;
+  return () => {
+    tick += 1;
+    const seconds = String(tick).padStart(2, '0');
+    return `2026-12-20T00:00:${seconds}.000Z`;
+  };
+}
+
+describe('ChiefDatabase migrations', () => {
+  it('creates the schema with WAL, foreign keys, and a recorded user_version', () => {
+    const db = new ChiefDatabase(dbPath);
+    try {
+      expect(db.getSchemaVersion()).toBe(1);
+      expect(db.connection.pragma('journal_mode', { simple: true })).toBe('wal');
+      expect(db.connection.pragma('foreign_keys', { simple: true })).toBe(1);
+
+      const tables = db.connection
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .all() as Array<{ name: string }>;
+      expect(tables.map((table) => table.name)).toEqual([
+        'events',
+        'messages',
+        'sessions',
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('keeps existing data when reopening without rerunning migrations', () => {
+    const first = new ChiefDatabase(dbPath);
+    const session = first.createSession('Saved');
+    first.appendEvent(session.id, { type: 'user_message', text: 'hello' });
+    first.close();
+
+    const second = new ChiefDatabase(dbPath);
+    try {
+      expect(second.getSchemaVersion()).toBe(1);
+      expect(second.getSession(session.id)).toMatchObject({
+        id: session.id,
+        title: 'Saved',
+        created_at: session.created_at,
+      });
+      expect(second.getSession(session.id)!.updated_at >= session.updated_at).toBe(true);
+      expect(second.listEvents(session.id)).toEqual([
+        { type: 'user_message', text: 'hello' },
+      ]);
+    } finally {
+      second.close();
+    }
+  });
+
+  it('rejects opening a database from a newer schema version', () => {
+    const first = new ChiefDatabase(dbPath);
+    first.connection.pragma('user_version = 99');
+    first.close();
+
+    expect(() => openDatabase(dbPath)).toThrow(/newer than supported/);
+  });
+
+  it('resolves an explicit or environment path and preserves :memory:', () => {
+    const previous = process.env.CHIEF_DB_PATH;
+    try {
+      process.env.CHIEF_DB_PATH = path.join(root, 'from-env.db');
+      expect(resolveDbPath()).toBe(path.join(root, 'from-env.db'));
+      expect(resolveDbPath(path.join(root, 'explicit.db'))).toBe(
+        path.join(root, 'explicit.db'),
+      );
+      expect(resolveDbPath(':memory:')).toBe(':memory:');
+
+      delete process.env.CHIEF_DB_PATH;
+      expect(resolveDbPath()).toBe(path.resolve('./data/chief.db'));
+    } finally {
+      if (previous === undefined) delete process.env.CHIEF_DB_PATH;
+      else process.env.CHIEF_DB_PATH = previous;
+    }
+  });
+});
+
+describe('ChiefDatabase sessions, events, and messages', () => {
+  it('creates sessions and lists them newest-updated first', () => {
+    const db = new ChiefDatabase(':memory:', { now: timestampClock() });
+    try {
+      const first = db.createSession('First');
+      const second = db.createSession('Second');
+      const third = db.createSession('Third');
+
+      expect(db.listSessions().map((session) => session.id)).toEqual([
+        third.id,
+        second.id,
+        first.id,
+      ]);
+
+      db.appendEvent(first.id, { type: 'user_message', text: 'wake up' });
+      expect(db.listSessions().map((session) => session.id)).toEqual([
+        first.id,
+        third.id,
+        second.id,
+      ]);
+
+      const updated = db.listSessions()[0]!;
+      expect(updated).not.toHaveProperty('created_at');
+      expect(updated).toEqual({
+        id: first.id,
+        title: 'First',
+        updated_at: db.getSession(first.id)!.updated_at,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('updates titles and deletes sessions', () => {
+    const db = new ChiefDatabase(':memory:', { now: timestampClock() });
+    try {
+      const session = db.createSession();
+      expect(db.updateSessionTitle(session.id, 'Fix the tests')).toBe(true);
+      expect(db.getSession(session.id)?.title).toBe('Fix the tests');
+      expect(db.updateSessionTitle('missing', 'Nope')).toBe(false);
+
+      expect(db.deleteSession(session.id)).toBe(true);
+      expect(db.deleteSession(session.id)).toBe(false);
+      expect(db.getSession(session.id)).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('appends events and messages with per-session sequences and JSON payloads', () => {
+    const db = new ChiefDatabase(':memory:', { now: timestampClock() });
+    try {
+      const session = db.createSession('Seq');
+      const other = db.createSession('Other');
+
+      const firstEvent: UiEvent = { type: 'user_message', text: 'hi' };
+      const secondEvent: UiEvent = {
+        type: 'permission_decision',
+        id: 'call-1',
+        decision: 'allow_always',
+      };
+      const firstMessage = { role: 'user', content: 'hi' };
+      const secondMessage = {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          {
+            function: {
+              name: 'list_dir',
+              arguments: { path: '.' },
+            },
+          },
+        ],
+      };
+
+      const step = db.appendStep(session.id, {
+        events: [firstEvent, secondEvent],
+        messages: [firstMessage, secondMessage],
+      });
+      expect(step).toEqual({ eventSeqs: [1, 2], messageSeqs: [1, 2] });
+
+      expect(db.appendEvent(session.id, { type: 'done' })).toBe(3);
+      expect(db.appendMessage(session.id, { role: 'assistant', content: 'hello' })).toBe(3);
+      expect(db.appendEvent(other.id, { type: 'user_message', text: 'other' })).toBe(1);
+
+      expect(db.countEvents(session.id)).toBe(3);
+      expect(db.countMessages(session.id)).toBe(3);
+      expect(db.countEvents(other.id)).toBe(1);
+
+      const rows = db.listEventRows(session.id);
+      expect(rows.map((row) => [row.seq, row.type, row.payload])).toEqual([
+        [1, 'user_message', { text: 'hi' }],
+        [2, 'permission_decision', { id: 'call-1', decision: 'allow_always' }],
+        [3, 'done', {}],
+      ]);
+      expect(db.listEvents(session.id)).toEqual([
+        firstEvent,
+        secondEvent,
+        { type: 'done' },
+      ]);
+      expect(db.listMessageRows(session.id).map((row) => [row.seq, row.role])).toEqual([
+        [1, 'user'],
+        [2, 'assistant'],
+        [3, 'assistant'],
+      ]);
+      expect(db.listMessages(session.id)).toEqual([
+        firstMessage,
+        secondMessage,
+        { role: 'assistant', content: 'hello' },
+      ]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('rolls back events and messages together when a step fails', () => {
+    const db = new ChiefDatabase(':memory:', { now: timestampClock() });
+    try {
+      const session = db.createSession('Atomic');
+      db.appendStep(session.id, {
+        events: [{ type: 'user_message', text: 'one' }],
+        messages: [{ role: 'user', content: 'one' }],
+      });
+      const before = db.getSession(session.id)!;
+
+      expect(() =>
+        db.appendStep(session.id, {
+          events: [{ type: 'assistant_text', text: 'should roll back' }],
+          messages: [{ role: null as unknown as string, content: 'bad' }],
+        }),
+      ).toThrow();
+
+      expect(db.listEvents(session.id)).toEqual([
+        { type: 'user_message', text: 'one' },
+      ]);
+      expect(db.listMessages(session.id)).toEqual([{ role: 'user', content: 'one' }]);
+      expect(db.getSession(session.id)!.updated_at).toBe(before.updated_at);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('cascades deletes to events and messages without touching other sessions', () => {
+    const db = new ChiefDatabase(':memory:', { now: timestampClock() });
+    try {
+      const doomed = db.createSession('Doomed');
+      const kept = db.createSession('Kept');
+      for (const session of [doomed, kept]) {
+        db.appendStep(session.id, {
+          events: [{ type: 'user_message', text: session.title }],
+          messages: [{ role: 'user', content: session.title }],
+        });
+      }
+
+      expect(db.deleteSession(doomed.id)).toBe(true);
+      expect(db.countEvents(doomed.id)).toBe(0);
+      expect(db.countMessages(doomed.id)).toBe(0);
+      expect(db.listEventRows(doomed.id)).toEqual([]);
+      expect(db.listMessageRows(doomed.id)).toEqual([]);
+      expect(db.countEvents(kept.id)).toBe(1);
+      expect(db.countMessages(kept.id)).toBe(1);
+      expect(db.getSession(kept.id)).toBeDefined();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('enforces foreign keys when appending to an unknown session', () => {
+    const db = new ChiefDatabase(':memory:', { now: timestampClock() });
+    try {
+      expect(() =>
+        db.appendEvent('missing', { type: 'user_message', text: 'ghost' }),
+      ).toThrow(/FOREIGN KEY/i);
+      expect(() =>
+        db.appendMessage('missing', { role: 'user', content: 'ghost' }),
+      ).toThrow(/FOREIGN KEY/i);
+    } finally {
+      db.close();
+    }
+  });
+});

@@ -1,6 +1,6 @@
-import type { AgentEvent, PermissionDecision } from '../../events';
+import type { AgentEvent, PermissionDecision, UiEvent } from '../../events';
 
-export type { AgentEvent, PermissionDecision };
+export type { AgentEvent, PermissionDecision, UiEvent };
 
 /** Extra options attached to a permission decision. */
 export interface PermissionDecisionOptions {
@@ -17,25 +17,6 @@ export type PermissionDecider = (
 
 /** Mirrors the core denial message so the UI can recognize denied tool results. */
 export const DENIED_TOOL_OUTPUT = 'User denied this action.';
-
-export interface PermissionDecisionEvent {
-  type: 'permission_decision';
-  id: string;
-  decision: PermissionDecision;
-}
-
-export interface InterruptedEvent {
-  type: 'interrupted';
-}
-
-export interface UsageEvent {
-  type: 'usage';
-  promptTokens: number;
-  evalTokens: number;
-  totalTokens: number;
-}
-
-export type UiEvent = AgentEvent | PermissionDecisionEvent | InterruptedEvent | UsageEvent;
 
 export type ToolStatus = 'running' | 'success' | 'error' | 'denied';
 export type PermissionState = 'pending' | 'allowed' | 'denied';
