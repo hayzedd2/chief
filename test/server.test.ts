@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ChatRequest, ChatResponse, ToolCall } from 'ollama';
-import type { ChatClient } from '../src/agent.js';
+import type { ChatClient, ChatStream } from '../src/agent.js';
 import { openDatabase } from '../src/db.js';
 import { INTERRUPTED_TOOL_OUTPUT, type UiEvent } from '../src/events.js';
 import { createChiefServer, deriveSessionTitle } from '../src/server.js';
@@ -13,9 +13,15 @@ interface ScriptToolCall {
   arguments?: unknown;
 }
 
+interface ScriptChunk {
+  content: string;
+  before?: Promise<void>;
+}
+
 interface ScriptResponse {
   content?: string;
   tool_calls?: ScriptToolCall[];
+  chunks?: Array<string | ScriptChunk>;
 }
 
 type ScriptItem = ScriptResponse | Error;
@@ -36,7 +42,9 @@ class ScriptedClient implements ChatClient {
     this.options = options;
   }
 
-  async chat(request: ChatRequest & { stream?: false }): Promise<ChatResponse> {
+  chat(request: ChatRequest & { stream: true }): Promise<ChatStream>;
+  chat(request: ChatRequest & { stream?: false }): Promise<ChatResponse>;
+  async chat(request: ChatRequest): Promise<ChatResponse | ChatStream> {
     const index = this.requests.length;
     const snapshot = structuredClone(request);
     this.requests.push(snapshot);
@@ -60,23 +68,39 @@ class ScriptedClient implements ChatClient {
       }),
     );
 
-    return {
+    const build = (content: string, done: boolean): ChatResponse => ({
       model: request.model,
       created_at: new Date('2026-12-20T00:00:00.000Z'),
       message: {
         role: 'assistant',
-        content: next.content ?? '',
-        ...(toolCalls ? { tool_calls: toolCalls } : {}),
+        content,
+        ...(done && toolCalls ? { tool_calls: toolCalls } : {}),
       },
-      done: true,
-      done_reason: 'stop',
+      done,
+      done_reason: done ? 'stop' : '',
       total_duration: 0,
       load_duration: 0,
       prompt_eval_count: 0,
       prompt_eval_duration: 0,
       eval_count: 0,
       eval_duration: 0,
-    };
+    });
+
+    if (!request.stream) return build(next.content ?? '', true);
+    if (!next.chunks) {
+      return (async function* () {
+        yield build(next.content ?? '', true);
+      })();
+    }
+    const chunks = next.chunks;
+    return (async function* () {
+      for (const entry of chunks) {
+        const chunk = typeof entry === 'string' ? { content: entry } : entry;
+        if (chunk.before) await chunk.before;
+        yield build(chunk.content, false);
+      }
+      yield build('', true);
+    })();
   }
 }
 
@@ -289,6 +313,79 @@ describe('session API', () => {
     } finally {
       inspect.close();
     }
+  });
+
+  it('streams assistant deltas over SSE before the model finishes and persists only the final events', async () => {
+    const gate = deferred<void>();
+    const { baseUrl } = await startServer([
+      {
+        content: 'Hello world',
+        chunks: ['Hello ', { content: 'world', before: gate.promise }],
+      },
+    ]);
+    const session = await createSession(baseUrl);
+
+    const response = await fetch(`${baseUrl}/sessions/${session.id}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Stream please' }),
+    });
+    expect(response.status).toBe(200);
+    if (!response.body) throw new Error('Response had no body');
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const nextEvent = async (): Promise<UiEvent> => {
+      while (true) {
+        const boundary = buffer.indexOf('\n\n');
+        if (boundary >= 0) {
+          const part = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          for (const rawLine of part.split('\n')) {
+            const line = rawLine.trim();
+            if (!line.startsWith('data:')) continue;
+            const json = line.slice(5).trim();
+            if (json) return JSON.parse(json) as UiEvent;
+          }
+          continue;
+        }
+        const { value, done } = await reader.read();
+        if (done) throw new Error('SSE ended before the expected event');
+        buffer += decoder.decode(value, { stream: true });
+      }
+    };
+
+    expect(await nextEvent()).toEqual({ type: 'user_message', text: 'Stream please' });
+    // The first delta arrives while the second is still blocked behind the gate.
+    expect(await nextEvent()).toEqual({ type: 'assistant_delta', text: 'Hello ' });
+
+    gate.resolve();
+    const remaining: UiEvent[] = [];
+    while (true) {
+      const event = await nextEvent();
+      remaining.push(event);
+      if (event.type === 'done') break;
+    }
+    expect(remaining.map((event) => event.type)).toEqual([
+      'assistant_delta',
+      'usage',
+      'assistant_text',
+      'done',
+    ]);
+    expect(remaining[0]).toEqual({ type: 'assistant_delta', text: 'world' });
+    expect(remaining[2]).toEqual({ type: 'assistant_text', text: 'Hello world' });
+
+    const detail = await json<Record<string, any>>(
+      await fetch(`${baseUrl}/sessions/${session.id}`),
+    );
+    expect(detail.events.map((event: UiEvent) => event.type)).toEqual([
+      'user_message',
+      'usage',
+      'assistant_text',
+      'done',
+    ]);
+    expect(detail.events.some((event: UiEvent) => event.type === 'assistant_delta')).toBe(false);
   });
 
   it('trims a long title to about 40 characters', () => {

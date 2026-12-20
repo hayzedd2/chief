@@ -13,6 +13,7 @@ import {
   readThinkFlag,
   type AgentOptions,
   type ChatClient,
+  type ChatStream,
 } from '../src/agent.js';
 import type { AgentEvent } from '../src/events.js';
 import type { PermissionDecision } from '../src/events.js';
@@ -26,6 +27,8 @@ interface ScriptResponse {
   content?: string;
   thinking?: string;
   tool_calls?: ScriptToolCall[];
+  /** Optional streamed content increments (the final response gets the joined text). */
+  chunks?: string[];
 }
 
 type ScriptItem = ScriptResponse | Error;
@@ -38,7 +41,9 @@ class FakeClient implements ChatClient {
     this.script = [...script];
   }
 
-  async chat(request: ChatRequest & { stream?: false }): Promise<ChatResponse> {
+  chat(request: ChatRequest & { stream: true }): Promise<ChatStream>;
+  chat(request: ChatRequest & { stream?: false }): Promise<ChatResponse>;
+  async chat(request: ChatRequest): Promise<ChatResponse | ChatStream> {
     this.requests.push(structuredClone(request));
     const next = this.script.shift();
     if (!next) throw new Error('FakeClient: no scripted response left');
@@ -53,24 +58,38 @@ class FakeClient implements ChatClient {
       }),
     );
 
-    return {
+    const build = (content: string, done: boolean): ChatResponse => ({
       model: request.model,
       created_at: new Date('2026-12-19T00:00:00.000Z'),
       message: {
         role: 'assistant',
-        content: next.content ?? '',
-        ...(next.thinking !== undefined ? { thinking: next.thinking } : {}),
-        ...(toolCalls ? { tool_calls: toolCalls } : {}),
+        content,
+        ...(done && next.thinking !== undefined ? { thinking: next.thinking } : {}),
+        ...(done && toolCalls ? { tool_calls: toolCalls } : {}),
       },
-      done: true,
-      done_reason: 'stop',
+      done,
+      done_reason: done ? 'stop' : '',
       total_duration: 0,
       load_duration: 0,
       prompt_eval_count: 0,
       prompt_eval_duration: 0,
       eval_count: 0,
       eval_duration: 0,
-    };
+    });
+
+    if (!request.stream) return build(next.content ?? '', true);
+    if (!next.chunks) {
+      return (async function* () {
+        yield build(next.content ?? '', true);
+      })();
+    }
+    const { chunks } = next;
+    return (async function* () {
+      for (const chunk of chunks) {
+        yield build(chunk, false);
+      }
+      yield build('', true);
+    })();
   }
 }
 
@@ -158,7 +177,7 @@ describe('Agent configuration', () => {
     expect(NUM_CTX).toBe(16_384);
     expect(TEMPERATURE).toBe(0.2);
     expect(request.think).toBe(false);
-    expect(request.stream).toBe(false);
+    expect(request.stream).toBe(true);
     expect(request.tools?.map((tool) => tool.function.name)).toEqual([
       'list_dir',
       'read_file',
@@ -172,6 +191,33 @@ describe('Agent configuration', () => {
     expect(SYSTEM_PROMPT.split('\n').length).toBeLessThanOrEqual(5);
     expect(SYSTEM_PROMPT).toContain('./workspace');
     expect(MAX_ITERATIONS).toBe(10);
+  });
+
+  it('streams assistant text deltas before the final assistant message', async () => {
+    const { agent, client } = makeAgent([
+      {
+        content: 'Hello **world**',
+        thinking: 'hidden chain',
+        chunks: ['Hello ', '**wor', 'ld**'],
+      },
+    ]);
+
+    const events = await collect(agent, 'Say hello');
+    expect(events).toEqual([
+      { type: 'user_message', text: 'Say hello' },
+      { type: 'assistant_delta', text: 'Hello ' },
+      { type: 'assistant_delta', text: '**wor' },
+      { type: 'assistant_delta', text: 'ld**' },
+      { type: 'assistant_text', text: 'Hello **world**' },
+      { type: 'done' },
+    ]);
+    expect(events.some((event) => event.type === 'assistant_delta' && event.text === 'hidden chain')).toBe(false);
+    expect(client.requests[0]!.stream).toBe(true);
+
+    const log = await readLog(agent);
+    expect(log).toHaveLength(1);
+    expect(log[0].response.message.content).toBe('Hello **world**');
+    expect(log[0].response.message.thinking).toBe('hidden chain');
   });
 
   it('reads OLLAMA_MODEL and CHIEF_THINK from the environment', () => {

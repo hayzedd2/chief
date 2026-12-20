@@ -10,6 +10,12 @@ export interface AssistantTextEvent {
   text: string;
 }
 
+/** Streamed chunk of assistant text, emitted live and never persisted. */
+export interface AssistantDeltaEvent {
+  type: 'assistant_delta';
+  text: string;
+}
+
 export interface ToolStartEvent {
   type: 'tool_start';
   id: string;
@@ -69,6 +75,7 @@ export interface UsageEvent {
 export type AgentEvent =
   | UserMessageEvent
   | AssistantTextEvent
+  | AssistantDeltaEvent
   | ToolStartEvent
   | PermissionRequestEvent
   | ToolResultEvent

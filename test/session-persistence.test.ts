@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ChatRequest, ChatResponse, Message, ToolCall } from 'ollama';
-import { Agent, type ChatClient } from '../src/agent.js';
+import { Agent, type ChatClient, type ChatStream } from '../src/agent.js';
 import { openDatabase, type ChiefDatabase } from '../src/db.js';
 import {
   INTERRUPTED_TOOL_OUTPUT,
@@ -42,7 +42,9 @@ class FakeClient implements ChatClient {
     this.onRequest = onRequest;
   }
 
-  async chat(request: ChatRequest & { stream?: false }): Promise<ChatResponse> {
+  chat(request: ChatRequest & { stream: true }): Promise<ChatStream>;
+  chat(request: ChatRequest & { stream?: false }): Promise<ChatResponse>;
+  async chat(request: ChatRequest): Promise<ChatResponse | ChatStream> {
     const index = this.requests.length;
     this.onRequest?.(index, structuredClone(request));
     this.requests.push(structuredClone(request));
@@ -59,7 +61,7 @@ class FakeClient implements ChatClient {
       }),
     );
 
-    return {
+    const response: ChatResponse = {
       model: request.model,
       created_at: new Date('2026-12-20T00:00:00.000Z'),
       message: {
@@ -76,6 +78,11 @@ class FakeClient implements ChatClient {
       eval_count: 0,
       eval_duration: 0,
     };
+
+    if (!request.stream) return response;
+    return (async function* () {
+      yield response;
+    })();
   }
 }
 

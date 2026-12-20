@@ -226,6 +226,46 @@ describe('groupEvents', () => {
     });
   });
 
+  it('merges streamed assistant deltas into one item and replaces them with the final text', () => {
+    const events: UiEvent[] = [
+      { type: 'user_message', text: 'Show me' },
+      { type: 'assistant_delta', text: 'Hel' },
+      { type: 'assistant_delta', text: 'lo **wor' },
+      {
+        type: 'usage',
+        promptTokens: 1,
+        evalTokens: 2,
+        totalTokens: 3,
+      },
+      { type: 'assistant_delta', text: 'ld**' },
+      { type: 'assistant_text', text: 'Hello **world**' },
+      { type: 'done' },
+    ];
+
+    const items = groupEvents(events);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({ type: 'user', text: 'Show me' });
+    expect(items[1]).toMatchObject({ type: 'assistant', text: 'Hello **world**' });
+
+    const partial = groupEvents(events.slice(0, 4));
+    expect(partial[1]).toMatchObject({ type: 'assistant', text: 'Hello **wor' });
+  });
+
+  it('closes a streamed assistant item before later tool groups and keeps separate final messages apart', () => {
+    const items = groupEvents([
+      { type: 'assistant_delta', text: 'Checking' },
+      { type: 'assistant_text', text: 'Checking.' },
+      start('a', 'read_file', { path: 'a.ts' }),
+      result('a', true, 'a'),
+      { type: 'done' },
+      { type: 'assistant_text', text: 'Done.' },
+      { type: 'done' },
+    ]);
+    expect(items.map((item) => item.type)).toEqual(['assistant', 'toolGroup', 'assistant']);
+    expect(items[0]).toMatchObject({ type: 'assistant', text: 'Checking.' });
+    expect(items[2]).toMatchObject({ type: 'assistant', text: 'Done.' });
+  });
+
   it('ignores results for unknown calls and preserves item order for other events', () => {
     const events: UiEvent[] = [
       { type: 'user_message', text: 'Hello' },

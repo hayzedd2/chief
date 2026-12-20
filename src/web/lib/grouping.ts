@@ -1,5 +1,6 @@
 import {
   DENIED_TOOL_OUTPUT,
+  type AssistantDisplayItem,
   type DisplayItem,
   type ToolCall,
   type ToolGroupDisplayItem,
@@ -59,9 +60,14 @@ export function hasPendingPermission(group: ToolGroupDisplayItem): boolean {
 export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
   const items: DisplayItem[] = [];
   let current: ToolGroupDisplayItem | null = null;
+  let activeAssistant: AssistantDisplayItem | null = null;
 
   const closeGroup = () => {
     current = null;
+  };
+
+  const closeAssistant = () => {
+    activeAssistant = null;
   };
 
   const ensureGroup = (callId: string): ToolGroupDisplayItem => {
@@ -81,15 +87,32 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
     switch (event.type) {
       case 'user_message':
         closeGroup();
+        closeAssistant();
         items.push({ type: 'user', id: `user-${index}`, text: event.text });
+        break;
+
+      case 'assistant_delta':
+        closeGroup();
+        if (activeAssistant) {
+          activeAssistant.text += event.text;
+        } else {
+          activeAssistant = { type: 'assistant', id: `assistant-${index}`, text: event.text };
+          items.push(activeAssistant);
+        }
         break;
 
       case 'assistant_text':
         closeGroup();
-        items.push({ type: 'assistant', id: `assistant-${index}`, text: event.text });
+        if (activeAssistant) {
+          activeAssistant.text = event.text;
+          activeAssistant = null;
+        } else {
+          items.push({ type: 'assistant', id: `assistant-${index}`, text: event.text });
+        }
         break;
 
       case 'tool_start': {
+        closeAssistant();
         const group = ensureGroup(event.id);
         const existing = group.calls.find((call) => call.id === event.id);
         if (existing) {
@@ -109,6 +132,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
       }
 
       case 'permission_request': {
+        closeAssistant();
         const group = ensureGroup(event.id);
         let call = group.calls.find((entry) => entry.id === event.id);
         if (!call) {
@@ -127,6 +151,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
       }
 
       case 'permission_decision': {
+        closeAssistant();
         const call = findCall(event.id);
         if (call?.permission?.state === 'pending') {
           call.permission = {
@@ -139,6 +164,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
       }
 
       case 'tool_result': {
+        closeAssistant();
         const call = findCall(event.id);
         if (!call) break;
 
@@ -170,16 +196,19 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'error':
         closeGroup();
+        closeAssistant();
         items.push({ type: 'error', id: `error-${index}`, message: event.message });
         break;
 
       case 'compacted':
         closeGroup();
+        closeAssistant();
         items.push({ type: 'divider', id: `divider-${index}`, label: 'Compacted' });
         break;
 
       case 'interrupted':
         closeGroup();
+        closeAssistant();
         items.push({ type: 'divider', id: `divider-${index}`, label: 'Interrupted' });
         break;
 
@@ -188,6 +217,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'done':
         closeGroup();
+        closeAssistant();
         break;
     }
   }

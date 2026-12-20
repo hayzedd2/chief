@@ -29,8 +29,19 @@ export const SYSTEM_PROMPT = [
   'If a tool reports an error, explain it briefly. Read a file before editing it; make small complete edits; keep files runnable; when finished, say what you did.',
 ].join('\n');
 
+export type ChatStream = AsyncIterable<ChatResponse> & { abort?: () => void };
+
 export interface ChatClient {
+  chat(request: ChatRequest & { stream: true }): Promise<ChatStream>;
   chat(request: ChatRequest & { stream?: false }): Promise<ChatResponse>;
+}
+
+function isChatStream(value: unknown): value is ChatStream {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === 'function'
+  );
 }
 
 export interface UsageInfo {
@@ -220,17 +231,84 @@ export class Agent {
 
         let response: ChatResponse;
         try {
-          response = await this.client.chat({
+          const result = await this.client.chat({
             model,
             messages,
             tools: this.tools.toOllamaTools(),
             think,
-            stream: false,
+            stream: true,
             options: {
               num_ctx: NUM_CTX,
               temperature: TEMPERATURE,
             },
           });
+
+          if (isChatStream(result)) {
+            const onAbort = () => result.abort?.();
+            signal?.addEventListener('abort', onAbort, { once: true });
+            let lastChunk: ChatResponse | null = null;
+            let content = '';
+            let thinking = '';
+            const toolCalls: ToolCall[] = [];
+            const seenToolCalls = new Set<string>();
+            try {
+              for await (const chunk of result) {
+                if (signal?.aborted) {
+                  result.abort?.();
+                  break;
+                }
+                lastChunk = chunk;
+
+                const deltaContent =
+                  typeof chunk.message?.content === 'string' ? chunk.message.content : '';
+                if (deltaContent !== '') {
+                  content += deltaContent;
+                  // Final done chunks may repeat/flush content without being an increment.
+                  if (chunk.done !== true) {
+                    yield { type: 'assistant_delta', text: deltaContent };
+                  }
+                }
+
+                if (typeof chunk.message?.thinking === 'string') {
+                  thinking += chunk.message.thinking;
+                }
+
+                if (Array.isArray(chunk.message?.tool_calls)) {
+                  for (const call of chunk.message.tool_calls) {
+                    const key = stableStringify(call);
+                    if (!seenToolCalls.has(key)) {
+                      seenToolCalls.add(key);
+                      toolCalls.push(call);
+                    }
+                  }
+                }
+              }
+            } finally {
+              signal?.removeEventListener('abort', onAbort);
+            }
+
+            const tail = lastChunk ?? ({ model, created_at: new Date() } as ChatResponse);
+            response = {
+              model: typeof tail.model === 'string' ? tail.model : model,
+              created_at: tail.created_at ?? new Date(),
+              message: {
+                role: 'assistant',
+                content,
+                ...(thinking !== '' ? { thinking } : {}),
+                ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+              },
+              done: tail.done ?? true,
+              done_reason: tail.done_reason ?? 'stop',
+              total_duration: tail.total_duration ?? 0,
+              load_duration: tail.load_duration ?? 0,
+              prompt_eval_count: tail.prompt_eval_count ?? 0,
+              prompt_eval_duration: tail.prompt_eval_duration ?? 0,
+              eval_count: tail.eval_count ?? 0,
+              eval_duration: tail.eval_duration ?? 0,
+            };
+          } else {
+            response = result;
+          }
         } catch (error) {
           if (signal?.aborted) {
             persistDone();
@@ -243,6 +321,12 @@ export class Agent {
           };
           persist({ events: [errorEvent, { type: 'done' }] });
           yield errorEvent;
+          yield { type: 'done' };
+          return;
+        }
+
+        if (signal?.aborted) {
+          persistDone();
           yield { type: 'done' };
           return;
         }
@@ -294,6 +378,14 @@ export class Agent {
           persistDone();
           yield { type: 'done' };
           return;
+        }
+
+        // A model may stream preamble text before its tool calls; keep it in sync
+        // with what was shown live by persisting the final assistant text too.
+        if (content.trim() !== '') {
+          const preambleEvent: AgentEvent = { type: 'assistant_text', text: content };
+          persistEvent(preambleEvent);
+          yield preambleEvent;
         }
 
         // Keep the assistant turn (including thinking, if any) in history for the model.
