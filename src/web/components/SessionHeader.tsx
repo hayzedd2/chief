@@ -5,8 +5,14 @@ import {
   Plus,
   Sparkles,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { SidebarTrigger } from '@/components/ui/sidebar';
+import { SidebarRevealTrigger } from '@/components/SidebarRevealTrigger';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
@@ -42,23 +48,10 @@ export function SessionHeader({
   onToggleThink,
   onNewChat,
 }: SessionHeaderProps) {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    function handleOutsideClick(event: MouseEvent) {
-      if (!menuRef.current?.contains(event.target as Node)) {
-        setMenuOpen(false);
-      }
-    }
-    document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, []);
-
   return (
     <header className="flex h-11 shrink-0 items-center justify-between gap-4 border-b border-[#242424] bg-[#141414] px-3">
       <div className="flex min-w-0 items-center gap-2">
-        <SidebarTrigger className="shrink-0 text-[#8c8c8c] hover:bg-[#222222] hover:text-[#e4e4e4] md:hidden" />
+        <SidebarRevealTrigger className="shrink-0 text-[#8c8c8c] hover:bg-[#222222] hover:text-[#e4e4e4]" />
 
         <span
           title={connected ? 'Connected to Chief server' : 'Disconnected'}
@@ -74,63 +67,47 @@ export function SessionHeader({
           {title}
         </span>
 
-        <div ref={menuRef} className="relative shrink-0">
-          <button
-            type="button"
-            onClick={() => setMenuOpen((prev) => !prev)}
-            aria-label="Session menu"
-            aria-expanded={menuOpen}
-            className="inline-flex size-6 items-center justify-center rounded-md text-[#7a7a7a] transition-colors hover:bg-[#222222] hover:text-[#e4e4e4]"
-          >
-            <MoreHorizontal className="size-4" aria-hidden="true" />
-          </button>
-
-          {menuOpen ? (
-            <div className="absolute top-full left-0 z-30 mt-1 w-60 overflow-hidden rounded-lg border border-[#343434] bg-[#1a1a1a] p-1 shadow-lg">
-              <button
-                type="button"
-                disabled={active}
-                title={active ? 'Stop the current run to start a new chat.' : undefined}
-                onClick={() => {
-                  if (active) return;
-                  setMenuOpen(false);
-                  onNewChat();
-                }}
-                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs text-[#d4d4d4] hover:bg-[#262626] disabled:pointer-events-none disabled:opacity-40"
-              >
-                <Plus className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                New chat
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onToggleThink();
-                }}
-                className="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs text-[#d4d4d4] hover:bg-[#262626]"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <Sparkles className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  Thinking
-                </span>
-                <span className="font-mono text-[11px] text-muted-foreground">
-                  {think ? 'ON' : 'OFF'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMenuOpen(false);
-                  onToggleFiles();
-                }}
-                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs text-[#d4d4d4] hover:bg-[#262626]"
-              >
-                <FolderOpen className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                Workspace files
-              </button>
-            </div>
-          ) : null}
-        </div>
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="Session menu"
+              className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-[#7a7a7a] outline-none transition-colors hover:bg-[#222222] hover:text-[#e4e4e4] focus-visible:bg-[#222222] focus-visible:text-[#e4e4e4] data-[state=open]:bg-[#222222] data-[state=open]:text-[#e4e4e4]"
+            >
+              <MoreHorizontal className="size-4" aria-hidden="true" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" sideOffset={6} className="w-60">
+            <DropdownMenuItem
+              disabled={active}
+              title={active ? 'Stop the current run to start a new chat.' : undefined}
+              onSelect={() => {
+                if (!active) onNewChat();
+              }}
+              className="gap-2 px-2.5 py-1.5 text-xs text-[#d4d4d4]"
+            >
+              <Plus className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              New chat
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={onToggleThink}
+              className="gap-2 px-2.5 py-1.5 text-xs text-[#d4d4d4]"
+            >
+              <Sparkles className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span className="flex-1">Thinking</span>
+              <span className="font-mono text-[11px] text-muted-foreground">
+                {think ? 'ON' : 'OFF'}
+              </span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={onToggleFiles}
+              className="gap-2 px-2.5 py-1.5 text-xs text-[#d4d4d4]"
+            >
+              <FolderOpen className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              Workspace files
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
@@ -149,46 +126,52 @@ export function SessionHeader({
           <Tooltip>
             <TooltipTrigger asChild>
               <span className="inline-flex" tabIndex={0}>
-                <button
+                <Button
                   type="button"
+                  variant="ghost"
+                  size="icon-sm"
                   disabled
                   title="Stop the current run to start a new chat."
                   aria-label="New chat"
-                  className="inline-flex size-7 items-center justify-center rounded-md text-[#8c8c8c] opacity-40"
+                  className="text-[#8c8c8c] hover:bg-[#222222] hover:text-[#e4e4e4]"
                 >
                   <Plus className="size-4" aria-hidden="true" />
-                </button>
+                </Button>
               </span>
             </TooltipTrigger>
             <TooltipContent side="bottom">Stop the current run to start a new chat.</TooltipContent>
           </Tooltip>
         ) : (
-          <button
+          <Button
             type="button"
+            variant="ghost"
+            size="icon-sm"
             onClick={onNewChat}
             title="New chat"
             aria-label="New chat"
-            className="inline-flex size-7 items-center justify-center rounded-md text-[#8c8c8c] transition-colors hover:bg-[#222222] hover:text-[#e4e4e4]"
+            className="text-[#8c8c8c] hover:bg-[#222222] hover:text-[#e4e4e4]"
           >
             <Plus className="size-4" aria-hidden="true" />
-          </button>
+          </Button>
         )}
 
-        <button
+        <Button
           type="button"
+          variant="ghost"
+          size="icon-sm"
           onClick={onToggleFiles}
           title={filesOpen ? 'Close workspace files' : 'Open workspace files'}
           aria-label={filesOpen ? 'Close workspace files' : 'Open workspace files'}
           aria-pressed={filesOpen}
           className={cn(
-            'inline-flex size-7 items-center justify-center rounded-md transition-colors',
+            'transition-colors',
             filesOpen
               ? 'bg-[#262626] text-[#e4e4e4]'
               : 'text-[#8c8c8c] hover:bg-[#222222] hover:text-[#e4e4e4]',
           )}
         >
           <PanelRight className="size-4" aria-hidden="true" />
-        </button>
+        </Button>
       </div>
     </header>
   );

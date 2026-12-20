@@ -3,9 +3,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Composer } from '@/components/Composer';
 import { SessionHeader } from '@/components/SessionHeader';
 import { SessionSidebar } from '@/components/SessionSidebar';
+import { SidebarRevealTrigger } from '@/components/SidebarRevealTrigger';
 import { Transcript } from '@/components/Transcript';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
-import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar';
+import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { WorkspaceDrawer } from '@/components/WorkspaceDrawer';
 import { useChat } from '@/hooks/useChat';
@@ -137,8 +138,8 @@ export default function App() {
             >
               {isEmpty ? (
                 <div className="relative flex min-h-0 flex-1 overflow-hidden">
-                  <div className="absolute top-3 left-3 z-20 md:hidden">
-                    <SidebarTrigger className="text-[#8c8c8c] hover:bg-[#222222] hover:text-[#e4e4e4]" />
+                  <div className="absolute top-3 left-3 z-20">
+                    <SidebarRevealTrigger className="text-[#8c8c8c] hover:bg-[#222222] hover:text-[#e4e4e4]" />
                   </div>
 
                   <div className="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-4 pt-8 pb-20">

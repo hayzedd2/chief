@@ -1,6 +1,5 @@
 import {
   ArrowUp,
-  Check,
   ChevronDown,
   FolderOpen,
   Plus,
@@ -11,6 +10,17 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { FileTypeIcon } from '@/components/FileTypeIcon';
+import { Button } from '@/components/ui/button';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 
@@ -63,7 +73,6 @@ export function Composer({
   autoFocus = false,
 }: ComposerProps) {
   const [value, setValue] = useState('');
-  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
 
@@ -97,12 +106,11 @@ export function Composer({
 
   useEffect(() => {
     setSelectedIndex(0);
-  }, [value, fileMenuOpen, modelMenuOpen]);
+  }, [value, fileMenuOpen]);
 
   useEffect(() => {
     function handleOutsideClick(event: MouseEvent) {
       if (!formRef.current?.contains(event.target as Node)) {
-        setModelMenuOpen(false);
         setFileMenuOpen(false);
       }
     }
@@ -152,7 +160,6 @@ export function Composer({
     setValue('');
     onAttachmentsChange([]);
     setFileMenuOpen(false);
-    setModelMenuOpen(false);
 
     const ok = await onSend(text, currentAttachments);
     if (!ok) {
@@ -318,7 +325,6 @@ export function Composer({
 
           if (event.key === 'Escape') {
             setFileMenuOpen(false);
-            setModelMenuOpen(false);
             return;
           }
 
@@ -344,7 +350,6 @@ export function Composer({
         <button
           type="button"
           onClick={() => {
-            setModelMenuOpen(false);
             const next = !fileMenuOpen;
             setFileMenuOpen(next);
             if (next) void onRefreshFiles();
@@ -360,96 +365,79 @@ export function Composer({
         </button>
 
         {/* Model selector */}
-        <div className="relative min-w-0">
-          <button
-            type="button"
-            onClick={() => {
-              setFileMenuOpen(false);
-              setModelMenuOpen((prev) => !prev);
-            }}
-            aria-expanded={modelMenuOpen}
-            aria-haspopup="listbox"
-            className={cn(
-              'inline-flex h-7 max-w-full items-center gap-2 rounded-md px-2 text-[13px] text-[#bdbdbd] transition-colors hover:bg-[#2a2a2a] hover:text-[#e8e8e8]',
-              modelMenuOpen && 'bg-[#2a2a2a] text-[#e8e8e8]',
-            )}
-          >
-            <span className="truncate">{model}</span>
-            <span className="shrink-0 rounded-sm border border-[#3a3a3a] bg-[#262626] px-1.5 py-px text-[11px] font-medium text-[#9e9e9e]">
-              Local
-            </span>
-            {think ? (
-              <span className="shrink-0 rounded-sm border border-[#3a3a3a] bg-[#262626] px-1.5 py-px text-[11px] font-medium text-[#c4c4c4]">
-                Think
-              </span>
-            ) : null}
-            <ChevronDown className="size-3.5 shrink-0 text-[#7d7d7d]" aria-hidden="true" />
-          </button>
-
-          {modelMenuOpen ? (
-            <div
-              role="listbox"
-              aria-label="Select model"
-              className="absolute bottom-full left-0 z-30 mb-2 w-64 overflow-hidden rounded-lg border border-[#343434] bg-[#1a1a1a] shadow-lg"
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              className="h-7 max-w-full min-w-0 gap-2 px-2 text-[13px] font-normal text-[#bdbdbd] hover:bg-[#2a2a2a] hover:text-[#e8e8e8] data-[state=open]:bg-[#2a2a2a] data-[state=open]:text-[#e8e8e8]"
             >
-              <div className="border-b border-[#282828] px-3 py-1.5 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-                Ollama models
-              </div>
-              <div className="max-h-48 overflow-y-auto scrollbar-subtle">
-                {models.map((item) => {
-                  const selected = item === model;
-                  return (
-                    <button
-                      key={item}
-                      type="button"
-                      role="option"
-                      aria-selected={selected}
-                      onClick={() => {
-                        onModelChange(item);
-                        setModelMenuOpen(false);
-                      }}
-                      className={cn(
-                        'flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[13px] transition-colors hover:bg-[#262626]',
-                        selected ? 'text-foreground' : 'text-[#b5b5b5]',
-                      )}
-                    >
-                      <span className="truncate">{item}</span>
-                      {selected ? <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" /> : null}
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="border-t border-[#282828] p-1">
-                <button
-                  type="button"
-                  onClick={() => onThinkChange(!think)}
-                  className="flex w-full items-center justify-between gap-2 px-2 py-1.5 text-left text-xs text-[#c7c7c7] transition-colors hover:bg-[#262626]"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <Sparkles className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                    Thinking mode
-                  </span>
-                  <span className={cn('font-mono text-[11px]', think ? 'text-foreground' : 'text-muted-foreground')}>
-                    {think ? 'ON' : 'OFF'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  disabled={active}
-                  onClick={() => {
-                    if (active) return;
-                    setModelMenuOpen(false);
-                    onNewChat();
-                  }}
-                  className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs text-[#c7c7c7] transition-colors hover:bg-[#262626] disabled:pointer-events-none disabled:opacity-40"
-                >
-                  <RotateCcw className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  New chat
-                </button>
-              </div>
-            </div>
-          ) : null}
-        </div>
+              <span className="truncate">{model}</span>
+              <span className="shrink-0 rounded-sm border border-[#3a3a3a] bg-[#262626] px-1.5 py-px text-[11px] font-medium text-[#9e9e9e]">
+                Local
+              </span>
+              {think ? (
+                <span className="shrink-0 rounded-sm border border-[#3a3a3a] bg-[#262626] px-1.5 py-px text-[11px] font-medium text-[#c4c4c4]">
+                  Think
+                </span>
+              ) : null}
+              <ChevronDown className="size-3.5 shrink-0 text-[#7d7d7d]" aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            side="top"
+            align="start"
+            sideOffset={8}
+            className="w-64"
+          >
+            <DropdownMenuLabel className="px-3 py-1.5 text-[11px] font-medium tracking-wide uppercase">
+              Ollama models
+            </DropdownMenuLabel>
+            <DropdownMenuRadioGroup value={model} onValueChange={onModelChange}>
+              {models.map((item) => {
+                const selected = item === model;
+                return (
+                  <DropdownMenuRadioItem
+                    key={item}
+                    value={item}
+                    className={cn(
+                      'gap-2 px-3 py-2 text-[13px]',
+                      selected ? 'text-foreground' : 'text-[#b5b5b5]',
+                    )}
+                  >
+                    <span className="truncate">{item}</span>
+                  </DropdownMenuRadioItem>
+                );
+              })}
+            </DropdownMenuRadioGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              onSelect={() => onThinkChange(!think)}
+              className="gap-2 px-2 py-1.5 text-xs text-[#c7c7c7]"
+            >
+              <Sparkles className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <span className="flex-1">Thinking mode</span>
+              <span
+                className={cn(
+                  'font-mono text-[11px]',
+                  think ? 'text-foreground' : 'text-muted-foreground',
+                )}
+              >
+                {think ? 'ON' : 'OFF'}
+              </span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={active}
+              onSelect={() => {
+                if (!active) onNewChat();
+              }}
+              className="gap-2 px-2 py-1.5 text-xs text-[#c7c7c7]"
+            >
+              <RotateCcw className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              New chat
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
 
         <div className="flex-1" />
 
