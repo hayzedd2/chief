@@ -2,19 +2,20 @@
 import { createInterface, type Interface } from 'node:readline/promises';
 import { Agent } from './agent.js';
 import type { AgentEvent, PermissionDecision } from './events.js';
+import { defaultProjectRoot, validateProjectRootSync } from './project.js';
 
 const HELP = `Chief — a very small local coding agent
 
 Usage:
-  chief "your prompt"   Run one prompt and exit
-  chief                 Start an interactive session
-  chief --help          Show this help
+  chief [--project <folder>] "your prompt"   Run one prompt and exit
+  chief [--project <folder>]                 Start an interactive session
+  chief --help                               Show this help
 
 Environment:
   OLLAMA_MODEL   Model name (default: qwen3.5:4b)
   CHIEF_THINK    Set to 1/true/on to enable model thinking (default: off)
 
-Files: the agent can only touch ./workspace.
+Files: the agent works in the selected project folder (default: current directory).
 Permissions: answer y (once), a (always for this tool), or n (deny).
 `;
 
@@ -97,15 +98,34 @@ async function runPrompt(agent: Agent, rl: Interface, prompt: string): Promise<b
   return hadError;
 }
 
+function extractProjectArg(args: string[]): { projectRoot?: string; rest: string[] } {
+  const rest: string[] = [];
+  let projectRoot: string | undefined;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === '--project' || arg === '-p') {
+      projectRoot = args[index + 1];
+      index += 1;
+    } else if (arg.startsWith('--project=')) {
+      projectRoot = arg.slice('--project='.length);
+    } else {
+      rest.push(arg);
+    }
+  }
+  return { projectRoot, rest };
+}
+
 async function main(): Promise<void> {
-  const args = process.argv.slice(2);
-  if (args.includes('--help') || args.includes('-h')) {
+  const rawArgs = process.argv.slice(2);
+  if (rawArgs.includes('--help') || rawArgs.includes('-h')) {
     console.log(HELP);
     return;
   }
 
-  const oneShotPrompt = args.join(' ').trim();
-  const agent = new Agent();
+  const { projectRoot, rest } = extractProjectArg(rawArgs);
+  const oneShotPrompt = rest.join(' ').trim();
+  const project = validateProjectRootSync(projectRoot || defaultProjectRoot());
+  const agent = new Agent({ projectRoot: project.root });
   const rl = createInterface({ input: process.stdin, output: process.stdout });
 
   try {

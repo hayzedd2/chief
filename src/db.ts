@@ -12,6 +12,7 @@ export interface SessionRecord {
   title: string;
   created_at: string;
   updated_at: string;
+  project_root: string;
 }
 
 export interface SessionSummary {
@@ -99,6 +100,22 @@ const MIGRATIONS: Migration[] = [
 
       CREATE INDEX idx_messages_session_seq ON messages(session_id, seq);
     `);
+  },
+  (db) => {
+    db.exec(`
+      ALTER TABLE sessions ADD COLUMN project_root TEXT NOT NULL DEFAULT '';
+
+      CREATE TABLE settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+
+    // Preserve continuity for sessions created before projects were selectable.
+    const legacyRoot = path.resolve(process.cwd(), 'workspace');
+    db.prepare("UPDATE sessions SET project_root = ? WHERE project_root = ''").run(
+      legacyRoot,
+    );
   },
 ];
 
@@ -188,23 +205,39 @@ export class ChiefDatabase {
     }
   }
 
-  createSession(title = ''): SessionRecord {
+  createSession(title = '', projectRoot = ''): SessionRecord {
     const id = randomUUID();
     const timestamp = this.now();
     this.connection
       .prepare(
-        'INSERT INTO sessions (id, title, created_at, updated_at) VALUES (?, ?, ?, ?)',
+        'INSERT INTO sessions (id, title, created_at, updated_at, project_root) VALUES (?, ?, ?, ?, ?)',
       )
-      .run(id, title, timestamp, timestamp);
-    return { id, title, created_at: timestamp, updated_at: timestamp };
+      .run(id, title, timestamp, timestamp, projectRoot);
+    return { id, title, created_at: timestamp, updated_at: timestamp, project_root: projectRoot };
   }
 
   getSession(id: string): SessionRecord | undefined {
     return this.connection
       .prepare(
-        'SELECT id, title, created_at, updated_at FROM sessions WHERE id = ?',
+        'SELECT id, title, created_at, updated_at, project_root FROM sessions WHERE id = ?',
       )
       .get(id) as SessionRecord | undefined;
+  }
+
+  getSetting(key: string): string | undefined {
+    const row = this.connection
+      .prepare('SELECT value FROM settings WHERE key = ?')
+      .get(key) as { value: string } | undefined;
+    return row?.value;
+  }
+
+  setSetting(key: string, value: string): void {
+    this.connection
+      .prepare(
+        `INSERT INTO settings (key, value) VALUES (?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+      )
+      .run(key, value);
   }
 
   listSessions(): SessionSummary[] {

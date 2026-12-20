@@ -52,20 +52,19 @@ function isInside(root: string, target: string): boolean {
 }
 
 async function ensureRoot(root: string): Promise<string> {
-  await fs.mkdir(root, { recursive: true });
   return fs.realpath(root);
 }
 
 type SafePath = { ok: true; target: string } | { ok: false; output: string };
 
 /**
- * Resolve a user-supplied path to a real path inside the workspace.
+ * Resolve a user-supplied path to a real path inside the project.
  *
  * The lexical check catches `../` and outside absolute paths. Then the nearest
  * existing ancestor is resolved with realpath, which catches symlinks that
- * point outside the workspace (including broken and new-file symlink cases).
+ * point outside the project (including broken and new-file symlink cases).
  */
-async function resolveInsideWorkspace(root: string, userPath: string): Promise<SafePath> {
+async function resolveInsideProject(root: string, userPath: string): Promise<SafePath> {
   if (userPath.includes('\0')) {
     return { ok: false, output: 'Access denied: path contains a null byte.' };
   }
@@ -73,7 +72,7 @@ async function resolveInsideWorkspace(root: string, userPath: string): Promise<S
   const rootReal = await ensureRoot(root);
   const candidate = path.resolve(rootReal, userPath);
   if (!isInside(rootReal, candidate)) {
-    return { ok: false, output: `Access denied: path is outside the workspace: ${userPath}` };
+    return { ok: false, output: `Access denied: path is outside the project: ${userPath}` };
   }
 
   let existing = candidate;
@@ -87,7 +86,7 @@ async function resolveInsideWorkspace(root: string, userPath: string): Promise<S
       }
       const parent = path.dirname(existing);
       if (parent === existing) {
-        return { ok: false, output: `Access denied: path is outside the workspace: ${userPath}` };
+        return { ok: false, output: `Access denied: path is outside the project: ${userPath}` };
       }
       existing = parent;
     }
@@ -109,14 +108,14 @@ async function resolveInsideWorkspace(root: string, userPath: string): Promise<S
   if (!isInside(rootReal, realExisting)) {
     return {
       ok: false,
-      output: `Access denied: path escapes the workspace through a symlink: ${userPath}`,
+      output: `Access denied: path escapes the project through a symlink: ${userPath}`,
     };
   }
 
   const suffix = path.relative(existing, candidate);
   const target = suffix ? path.resolve(realExisting, suffix) : realExisting;
   if (!isInside(rootReal, target)) {
-    return { ok: false, output: `Access denied: path is outside the workspace: ${userPath}` };
+    return { ok: false, output: `Access denied: path is outside the project: ${userPath}` };
   }
 
   return { ok: true, target };
@@ -175,15 +174,15 @@ export interface ToolRegistry {
   toOllamaTools(): OllamaTool[];
 }
 
-export function createToolRegistry(workspaceRoot: string): ToolRegistry {
-  const root = path.resolve(workspaceRoot);
+export function createToolRegistry(projectRoot: string): ToolRegistry {
+  const root = path.resolve(projectRoot);
 
   const relativePath = (description: string) =>
     z
       .string()
       .min(1)
       .describe(
-        `${description} Relative to ./workspace, e.g. "hello.ts" (no workspace/ prefix).`,
+        `${description} Relative to the project root, e.g. "src/index.ts".`,
       );
 
   const listDirSchema = z.object({
@@ -213,14 +212,14 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
     {
       name: 'list_dir',
       description:
-        'List files and folders in a workspace directory. Paths are relative to ./workspace; use "." for the root.',
+        'List files and folders in a project directory. Paths are relative to the current project; use "." for the root.',
       schema: listDirSchema,
       example: 'list_dir({"path":"."})',
       needsPermission: () => false,
       preview: () => '',
       run: async (args: z.infer<typeof listDirSchema>): Promise<ToolOutcome> => {
         try {
-          const safe = await resolveInsideWorkspace(root, args.path);
+          const safe = await resolveInsideProject(root, args.path);
           if (!safe.ok) return { ok: false, output: safe.output };
 
           const entries = await fs.readdir(safe.target, { withFileTypes: true });
@@ -245,14 +244,14 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
     {
       name: 'read_file',
       description:
-        'Read a UTF-8 text file in ./workspace. Use a path like "hello.ts", not "workspace/hello.ts". Output is truncated to 20,000 characters.',
+        'Read a UTF-8 text file in the current project. Use a path like "src/index.ts". Output is truncated to 20,000 characters.',
       schema: readFileSchema,
       example: 'read_file({"path":"hello.ts"})',
       needsPermission: () => false,
       preview: () => '',
       run: async (args: z.infer<typeof readFileSchema>): Promise<ToolOutcome> => {
         try {
-          const safe = await resolveInsideWorkspace(root, args.path);
+          const safe = await resolveInsideProject(root, args.path);
           if (!safe.ok) return { ok: false, output: safe.output };
 
           const content = await fs.readFile(safe.target, 'utf8');
@@ -271,14 +270,14 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
     {
       name: 'write_file',
       description:
-        'Create or overwrite a UTF-8 text file in ./workspace. Use a path like "hello.ts", not "workspace/hello.ts". Provide the complete file content.',
+        'Create or overwrite a UTF-8 text file in the current project. Use a path like "src/index.ts". Provide the complete file content.',
       schema: writeFileSchema,
       example: 'write_file({"path":"hello.ts","content":"console.log(\'hello\')\\n"})',
       needsPermission: () => true,
       preview: previewWrite,
       run: async (args: z.infer<typeof writeFileSchema>): Promise<ToolOutcome> => {
         try {
-          const safe = await resolveInsideWorkspace(root, args.path);
+          const safe = await resolveInsideProject(root, args.path);
           if (!safe.ok) return { ok: false, output: safe.output };
 
           await fs.mkdir(path.dirname(safe.target), { recursive: true });
@@ -295,7 +294,7 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
     {
       name: 'edit_file',
       description:
-        'Replace an exact piece of text in a file in ./workspace. Use a path like "hello.ts", not "workspace/hello.ts". old must match exactly once; read the file before editing.',
+        'Replace an exact piece of text in a file in the current project. Use a path like "src/index.ts". old must match exactly once; read the file before editing.',
       schema: editFileSchema,
       example:
         'edit_file({"path":"hello.ts","old":"console.log(\'hello\')","new":"console.log(\'hello\', name)"})',
@@ -303,7 +302,7 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
       preview: previewEdit,
       run: async (args: z.infer<typeof editFileSchema>): Promise<ToolOutcome> => {
         try {
-          const safe = await resolveInsideWorkspace(root, args.path);
+          const safe = await resolveInsideProject(root, args.path);
           if (!safe.ok) return { ok: false, output: safe.output };
 
           let content: string;
@@ -340,23 +339,23 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
     {
       name: 'delete_path',
       description:
-        'Permanently delete a file or a directory and everything inside it from ./workspace. Use a path like "old-folder" or "hello.ts", not "workspace/old-folder".',
+        'Permanently delete a file or a directory and everything inside it from the current project. Use a relative path like "old-folder" or "hello.ts".',
       schema: deletePathSchema,
       example: 'delete_path({"path":"old-folder"})',
       needsPermission: () => true,
       preview: previewDelete,
       run: async (args: z.infer<typeof deletePathSchema>): Promise<ToolOutcome> => {
         try {
-          const safe = await resolveInsideWorkspace(root, args.path);
+          const safe = await resolveInsideProject(root, args.path);
           if (!safe.ok) return { ok: false, output: safe.output };
 
           const rootReal = await ensureRoot(root);
           const candidate = path.resolve(rootReal, args.path);
           if (candidate === rootReal || safe.target === rootReal) {
-            return fail('Refusing to delete the workspace root.');
+            return fail('Refusing to delete the project root.');
           }
           if (!isInside(rootReal, candidate)) {
-            return fail(`Access denied: path is outside the workspace: ${args.path}`);
+            return fail(`Access denied: path is outside the project: ${args.path}`);
           }
 
           let stat;
@@ -367,9 +366,9 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
             throw error;
           }
 
-          // Delete the workspace entry itself (so an internal symlink is unlinked
-          // rather than deleting its target); resolveInsideWorkspace above already
-          // rejected symlinks that escape the workspace.
+          // Delete the project entry itself (so an internal symlink is unlinked
+          // rather than deleting its target); resolveInsideProject above already
+          // rejected symlinks that escape the project.
           await fs.rm(candidate, { recursive: true, force: false });
           return ok(
             stat.isDirectory()
@@ -455,44 +454,4 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
         };
       }),
   };
-}
-
-export function defaultWorkspaceRoot(): string {
-  return path.resolve(process.cwd(), 'workspace');
-}
-
-/** Recursively list relative file paths inside the workspace sandbox. */
-export async function listWorkspaceFiles(
-  workspaceRoot: string,
-  maxFiles = 200,
-): Promise<string[]> {
-  const rootReal = await ensureRoot(path.resolve(workspaceRoot));
-  const files: string[] = [];
-
-  async function walk(currentDir: string): Promise<void> {
-    if (files.length >= maxFiles) return;
-    let entries;
-    try {
-      entries = await fs.readdir(currentDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      if (files.length >= maxFiles) return;
-      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === '.gitkeep') {
-        continue;
-      }
-      const fullPath = path.join(currentDir, entry.name);
-      const rel = path.relative(rootReal, fullPath).split(path.sep).join('/');
-      if (entry.isDirectory()) {
-        await walk(fullPath);
-      } else if (entry.isFile()) {
-        files.push(rel);
-      }
-    }
-  }
-
-  await walk(rootReal);
-  return files;
 }

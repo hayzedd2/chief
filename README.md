@@ -1,8 +1,6 @@
 # Chief
 
-A very small coding agent that runs locally against an Ollama model. It reads and edits files only inside `./workspace`, asks before changing files, and logs raw model responses for debugging.
-
-Phase 1 (core + CLI) only. The web UI is not built yet.
+A local coding agent that runs against an Ollama model with a browser UI. Chief works inside any project folder you choose, asks before changing files, keeps a persistent multi-session chat history, and logs raw model responses for debugging.
 
 ## Requirements
 
@@ -26,23 +24,32 @@ npm link   # optional: makes the `chief` command available globally
 
 ## Usage
 
-One-shot:
+One-shot (defaults to the current directory; pass `--project` to choose a folder):
 
 ```bash
-chief "Create hello.ts that prints hello"
+chief --project ~/code/my-app "Create hello.ts that prints hello"
 ```
 
 or without linking:
 
 ```bash
-npm run dev -- "Create hello.ts that prints hello"
+npm run dev -- --project . "Create hello.ts that prints hello"
 ```
 
 Interactive session:
 
 ```bash
-chief
+chief --project ~/code/my-app
 ```
+
+Web UI:
+
+```bash
+npm run dev:server   # backend on http://127.0.0.1:8787
+npm run dev:ui       # Vite UI on http://127.0.0.1:5173
+```
+
+Each chat is locked to the project folder it was created in. In a new chat, use the project selector below the composer to open another folder from the in-app folder browser or by typing a path. Recent projects are kept in the browser.
 
 Inside an interactive session, use `/exit` or `/quit` to leave.
 
@@ -58,6 +65,8 @@ When a tool needs permission, Chief shows a preview and asks:
 | --- | --- | --- |
 | `OLLAMA_MODEL` | `qwen3.5:4b` | Local Ollama model name |
 | `CHIEF_THINK` | off | Set to `1`, `true`, `on`, or `yes` to request model thinking. Thinking is never printed as assistant text and is only written to the session log. |
+| `CHIEF_PROJECT` | current directory | Initial project folder for the server (overridden by `--project`). |
+| `CHIEF_DB_PATH` | `./data/chief.db` | SQLite database path for the web server. |
 
 ## Scripts
 
@@ -70,9 +79,10 @@ npm run smoke    # Verify the model returns a list_dir tool call; prints PASS or
 
 ## Behavior
 
-- Tools: `list_dir`, `read_file`, `write_file`, `edit_file`.
-- Tool paths are relative to `./workspace` (use `hello.ts`, not `workspace/hello.ts`). Paths are resolved with real paths and confined to `./workspace`; `../`, outside absolute paths, and escaping symlinks are rejected.
-- `write_file` and `edit_file` require permission. `list_dir` and `read_file` are auto-allowed.
+- Tools: `list_dir`, `read_file`, `write_file`, `edit_file`, `delete_path`.
+- The agent works in the selected project folder. Tool paths are relative to that project root (use `src/index.ts` or `.` for the root). Paths are resolved with real paths and confined to the project root; `../`, outside absolute paths, and escaping symlinks are rejected.
+- Before each run, Chief refreshes a bounded project context snapshot (project tree and excerpts from key files such as `README.md`, `package.json`, `pyproject.toml`, `Cargo.toml`, and `go.mod`) in the system prompt.
+- `write_file`, `edit_file`, and `delete_path` require permission. `list_dir` and `read_file` are auto-allowed.
 - `read_file` stops at 20,000 characters.
 - `edit_file` requires `old` to match exactly once; otherwise the model is told to read the file again.
 - Invalid tool arguments return a readable error with a valid example call.
@@ -85,13 +95,16 @@ npm run smoke    # Verify the model returns a list_dir tool call; prints PASS or
 
 ```text
 src/
-  events.ts       typed event contract shared by the agent and future UI
+  events.ts       typed event contract shared by the agent and UI
   permissions.ts  allow once / always / deny broker
-  tools.ts        sandbox, tool registry, and file tools
+  project.ts      folder validation, project context, directory/file listing
+  tools.ts        project sandbox, tool registry, and file tools
   agent.ts        message loop, guards, and session logging
+  db.ts           SQLite sessions, messages, events, and settings
+  server.ts       HTTP/SSE API and static UI server
   cli.ts          terminal interface
   smoke.ts        real-model tool-calling check
+  web/            React browser UI
 test/             Vitest unit tests
-workspace/        the only folder the agent may touch
 logs/             runtime session logs (gitignored)
 ```

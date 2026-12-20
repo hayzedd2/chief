@@ -275,7 +275,7 @@ export function normalizeLanguage(input?: string | null): LanguageInfo {
   return ALIASES[raw] ?? { id: 'plaintext', label: raw };
 }
 
-/** Infer a language and display label from a workspace file path. */
+/** Infer a language and display label from a project file path. */
 export function inferLanguageFromPath(filePath: string): LanguageInfo {
   const base = (filePath.split(/[\\/]/).pop() ?? '').toLowerCase();
   if (!base) return PLAINTEXT;

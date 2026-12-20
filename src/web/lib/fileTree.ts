@@ -26,7 +26,7 @@ function sortNodes(nodes: FileTreeNode[]): FileTreeNode[] {
     );
 }
 
-/** Build a sorted directory tree from relative workspace file paths. */
+/** Build a sorted directory tree from relative project file paths. */
 export function buildFileTree(files: string[]): FileTreeNode[] {
   const roots: FileTreeNode[] = [];
   const folders = new Map<string, FileTreeFolder>();

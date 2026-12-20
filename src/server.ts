@@ -7,16 +7,25 @@ import { Agent, type ChatClient } from './agent.js';
 import { openDatabase, type ChiefDatabase } from './db.js';
 import type { PermissionDecision } from './events.js';
 import { PermissionManager } from './permissions.js';
+import {
+  defaultProjectRoot,
+  listProjectDirectories,
+  listProjectFiles,
+  validateProjectRoot,
+  validateProjectRootSync,
+  type ProjectInfo,
+} from './project.js';
 import { repairAllSessions, repairInterruptedSession } from './sessions.js';
-import { defaultWorkspaceRoot, listWorkspaceFiles } from './tools.js';
+import { createToolRegistry } from './tools.js';
 
 const DEFAULT_PORT = 8787;
 const MAX_BODY_BYTES = 1_048_576;
 const TITLE_MAX_LENGTH = 40;
+const SAVED_PROJECT_KEY = 'activeProject';
 
 export interface ChiefServerOptions {
   port?: number;
-  workspaceRoot?: string;
+  projectRoot?: string;
   uiDir?: string;
   dbPath?: string;
   db?: ChiefDatabase;
@@ -146,20 +155,37 @@ async function serveStatic(res: http.ServerResponse, uiDir: string, pathname: st
 }
 
 export function createChiefServer(options?: ChiefServerOptions): http.Server {
-  const workspaceRoot = path.resolve(options?.workspaceRoot ?? defaultWorkspaceRoot());
-  const projectRoot = process.cwd();
-  const uiDir = path.resolve(options?.uiDir ?? path.join(projectRoot, 'dist', 'ui'));
+  const processRoot = process.cwd();
+  const uiDir = path.resolve(options?.uiDir ?? path.join(processRoot, 'dist', 'ui'));
   const ownsDatabase = !options?.db;
   const db = options?.db ?? openDatabase(options?.dbPath);
   const ollama = new Ollama();
   const client = options?.client ?? ollama;
-  const baseAgent = new Agent({ workspaceRoot, client });
+
+  const explicitProject = options?.projectRoot?.trim() || process.env.CHIEF_PROJECT?.trim() || '';
+  let initialProject: ProjectInfo;
+  if (explicitProject) {
+    initialProject = validateProjectRootSync(explicitProject);
+  } else {
+    let savedProject: ProjectInfo | null = null;
+    const saved = db.getSetting(SAVED_PROJECT_KEY);
+    if (saved) {
+      try {
+        savedProject = validateProjectRootSync(saved);
+      } catch {
+        savedProject = null;
+      }
+    }
+    initialProject = savedProject ?? validateProjectRootSync(defaultProjectRoot());
+  }
+  let activeProjectRoot = initialProject.root;
 
   // Repair any sessions left mid-run before accepting requests.
   repairAllSessions(db);
 
-  let currentModel = options?.model?.trim() || baseAgent.model;
-  let currentThink = options?.think ?? baseAgent.think;
+  const defaultAgent = new Agent({ projectRoot: activeProjectRoot, client });
+  let currentModel = options?.model?.trim() || defaultAgent.model;
+  let currentThink = options?.think ?? defaultAgent.think;
   let totalTokens = 0;
   let activeRun: {
     sessionId: string;
@@ -190,10 +216,8 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
         sendJson(res, 200, {
           model: currentModel,
           models,
-          workspace: workspaceRoot,
-          workspaceName: path.basename(workspaceRoot),
-          projectRoot,
-          projectName: path.basename(projectRoot),
+          projectRoot: activeProjectRoot,
+          projectName: path.basename(activeProjectRoot) || activeProjectRoot,
           think: currentThink,
           active: activeRun !== null,
           tokens: totalTokens,
@@ -201,8 +225,58 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
         return;
       }
 
+      if (method === 'GET' && pathname === '/project') {
+        sendJson(res, 200, {
+          projectRoot: activeProjectRoot,
+          projectName: path.basename(activeProjectRoot) || activeProjectRoot,
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/project') {
+        if (activeRun) {
+          sendJson(res, 409, { error: 'Cannot switch projects while a run is active.' });
+          return;
+        }
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const projectPath = typeof body.path === 'string' ? body.path.trim() : '';
+        if (!projectPath) {
+          sendJson(res, 400, { error: 'Expected { path } with a folder path.' });
+          return;
+        }
+        let project: ProjectInfo;
+        try {
+          project = await validateProjectRoot(projectPath);
+        } catch (error) {
+          sendJson(res, 400, {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return;
+        }
+        activeProjectRoot = project.root;
+        db.setSetting(SAVED_PROJECT_KEY, project.root);
+        sendJson(res, 200, {
+          projectRoot: project.root,
+          projectName: project.name,
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/directories') {
+        const requested = url.searchParams.get('path') ?? undefined;
+        try {
+          const listing = await listProjectDirectories(requested);
+          sendJson(res, 200, listing);
+        } catch (error) {
+          sendJson(res, 400, {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
+
       if (method === 'GET' && pathname === '/files') {
-        const files = await listWorkspaceFiles(workspaceRoot);
+        const files = await listProjectFiles(activeProjectRoot);
         sendJson(res, 200, { files });
         return;
       }
@@ -213,7 +287,8 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
           sendJson(res, 400, { error: 'Missing path parameter.' });
           return;
         }
-        const outcome = await baseAgent.tools.execute('read_file', { path: filePath });
+        const fileTools = createToolRegistry(activeProjectRoot);
+        const outcome = await fileTools.execute('read_file', { path: filePath });
         if (!outcome.ok) {
           sendJson(res, 404, { error: outcome.output });
           return;
@@ -230,7 +305,7 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
       if (method === 'POST' && pathname === '/sessions') {
         const body = (await readJsonBody(req)) as Record<string, unknown>;
         const title = typeof body.title === 'string' ? body.title.trim() : '';
-        const session = db.createSession(title);
+        const session = db.createSession(title, activeProjectRoot);
         sendJson(res, 201, session);
         return;
       }
@@ -309,17 +384,22 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
             )
           : [];
 
+        const sessionProjectRoot = session.project_root || activeProjectRoot;
+        const controller = new AbortController();
+        const permissions = getSessionPermissions(sessionId);
+        const runAgent = new Agent({ projectRoot: sessionProjectRoot, client, permissions });
+
         let agentPrompt = rawPrompt;
         if (attachments.length > 0) {
           const blocks: string[] = [];
           for (const relPath of attachments.slice(0, 10)) {
-            const result = await baseAgent.tools.execute('read_file', { path: relPath });
+            const result = await runAgent.tools.execute('read_file', { path: relPath });
             if (result.ok) {
               blocks.push(`<file path="${relPath}">\n${result.output}\n</file>`);
             }
           }
           if (blocks.length > 0) {
-            agentPrompt = `${rawPrompt}\n\nAttached workspace context:\n${blocks.join('\n\n')}`;
+            agentPrompt = `${rawPrompt}\n\nAttached project context:\n${blocks.join('\n\n')}`;
           }
         }
 
@@ -335,9 +415,6 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
         });
         res.flushHeaders?.();
 
-        const controller = new AbortController();
-        const permissions = getSessionPermissions(sessionId);
-        const runAgent = new Agent({ workspaceRoot, client, permissions });
         activeRun = { sessionId, controller, permissions };
         totalTokens = 0;
 
@@ -408,6 +485,9 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
             // Opening/reopening a session resets its in-memory permissions.
             sessionPermissions.delete(sessionId);
           }
+          if (existing.project_root) {
+            activeProjectRoot = existing.project_root;
+          }
           const session = db.getSession(sessionId)!;
           sendJson(res, 200, { ...session, events: db.listEvents(sessionId) });
           return;
@@ -455,9 +535,19 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
   return server;
 }
 
+function argValue(args: string[], name: string): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index]!;
+    if (arg === name) return args[index + 1];
+    if (arg.startsWith(`${name}=`)) return arg.slice(name.length + 1);
+  }
+  return undefined;
+}
+
 function start(): void {
   const port = Number(process.env.PORT) || DEFAULT_PORT;
-  const server = createChiefServer({ port });
+  const projectRoot = argValue(process.argv.slice(2), '--project')?.trim();
+  const server = createChiefServer({ port, ...(projectRoot ? { projectRoot } : {}) });
   server.listen(port, '127.0.0.1', () => {
     console.log(`Chief server listening on http://127.0.0.1:${port}`);
   });

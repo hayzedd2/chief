@@ -7,9 +7,9 @@ import type { AgentEvent, UiEvent } from './events.js';
 import type { StepEntries, StoredMessage } from './db.js';
 import { PermissionManager } from './permissions.js';
 import { repairInterruptedSession, type SessionDatabase } from './sessions.js';
+import { buildProjectContext, defaultProjectRoot } from './project.js';
 import {
   createToolRegistry,
-  defaultWorkspaceRoot,
   type ToolDef,
   type ToolOutcome,
   type ToolRegistry,
@@ -21,13 +21,23 @@ export const NUM_CTX = 16_384;
 export const TEMPERATURE = 0.2;
 export const DENIED_MESSAGE = 'User denied this action.';
 
-export const SYSTEM_PROMPT = [
-  'You are Chief, a small coding agent working only inside the ./workspace folder.',
-  'All tool paths are relative to ./workspace: use "hello.ts", never "workspace/hello.ts".',
-  'Use the tools to inspect, change, or delete files; never claim an action succeeded unless its tool result says it did.',
-  'If a tool result says "User denied this action.", say the file was not created, changed, or deleted because permission was denied.',
-  'If a tool reports an error, explain it briefly. Read a file before editing it; make small complete edits; keep files runnable; when finished, say what you did.',
-].join('\n');
+/** Build the system prompt for the selected project and its compact context snapshot. */
+export function buildSystemPrompt(projectRoot: string, projectContext = ''): string {
+  const name = path.basename(projectRoot) || projectRoot;
+  const lines = [
+    `You are Chief, a coding agent working on the project "${name}" at ${projectRoot}.`,
+    'Tool paths are relative to the project root: use "src/index.ts" or "." for the root.',
+    'Inspect the project structure and relevant files before making assumptions; follow existing conventions; read a file before editing it; make small complete edits.',
+    'You cannot run shell commands unless a tool provides that ability; never claim to have run something you did not run.',
+    'Use the tools to inspect, change, or delete files; never claim an action succeeded unless its tool result says it did.',
+    'If a tool result says "User denied this action.", say the file was not created, changed, or deleted because permission was denied.',
+    'If a tool reports an error, explain it briefly. When finished, say what you did.',
+  ];
+  if (projectContext.trim() !== '') {
+    lines.push('', 'Project context:', projectContext.trim());
+  }
+  return lines.join('\n');
+}
 
 export type ChatStream = AsyncIterable<ChatResponse> & { abort?: () => void };
 
@@ -72,7 +82,7 @@ export interface RunOptions {
 
 export interface AgentOptions {
   model?: string;
-  workspaceRoot?: string;
+  projectRoot?: string;
   permissions?: PermissionManager;
   client?: ChatClient;
   think?: boolean;
@@ -138,6 +148,7 @@ function toStoredMessage(message: Message): StoredMessage {
 
 export class Agent {
   readonly model: string;
+  readonly projectRoot: string;
   readonly tools: ToolRegistry;
   readonly permissions: PermissionManager;
   readonly think: boolean;
@@ -151,7 +162,8 @@ export class Agent {
       options.model?.trim() || process.env.OLLAMA_MODEL?.trim() || DEFAULT_MODEL;
     this.think = options.think ?? readThinkFlag(process.env.CHIEF_THINK);
     this.maxIterations = options.maxIterations ?? MAX_ITERATIONS;
-    this.tools = createToolRegistry(options.workspaceRoot ?? defaultWorkspaceRoot());
+    this.projectRoot = path.resolve(options.projectRoot ?? defaultProjectRoot());
+    this.tools = createToolRegistry(this.projectRoot);
     this.permissions = options.permissions ?? new PermissionManager();
     this.client = options.client ?? new Ollama();
 
@@ -176,19 +188,27 @@ export class Agent {
     const displayPrompt = runOptions.displayPrompt ?? prompt;
     let hadStoredMessages = false;
 
+    const projectContext = await buildProjectContext(this.projectRoot);
+    const systemPrompt = buildSystemPrompt(this.projectRoot, projectContext);
+
     let messages: Message[];
     if (session) {
       repairInterruptedSession(session.db, session.sessionId);
       const stored = session.db.listMessages(session.sessionId);
       hadStoredMessages = stored.length > 0;
-      messages = hadStoredMessages ? stored : [{ role: 'system', content: SYSTEM_PROMPT }];
+      messages = hadStoredMessages ? stored : [{ role: 'system', content: systemPrompt }];
       if (messages.length === 0 || messages[0]?.role !== 'system') {
-        messages.unshift({ role: 'system', content: SYSTEM_PROMPT });
+        messages.unshift({ role: 'system', content: systemPrompt });
+      } else {
+        // Always refresh the system prompt so project context and instructions stay current.
+        messages[0] = { role: 'system', content: systemPrompt };
       }
     } else {
-      messages = runOptions.history ?? [{ role: 'system', content: SYSTEM_PROMPT }];
+      messages = runOptions.history ?? [{ role: 'system', content: systemPrompt }];
       if (messages.length === 0 || messages[0]?.role !== 'system') {
-        messages.unshift({ role: 'system', content: SYSTEM_PROMPT });
+        messages.unshift({ role: 'system', content: systemPrompt });
+      } else {
+        messages[0] = { role: 'system', content: systemPrompt };
       }
     }
     messages.push({ role: 'user', content: prompt });
@@ -206,7 +226,7 @@ export class Agent {
     if (session) {
       const initialMessages: StoredMessage[] = [];
       if (!hadStoredMessages) {
-        initialMessages.push({ role: 'system', content: SYSTEM_PROMPT });
+        initialMessages.push({ role: 'system', content: systemPrompt });
       }
       initialMessages.push({ role: 'user', content: prompt });
       persist({

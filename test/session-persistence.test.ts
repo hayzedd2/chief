@@ -108,7 +108,7 @@ afterEach(async () => {
 });
 
 function makeAgent(client: FakeClient): Agent {
-  return new Agent({ workspaceRoot: workspace, logDir, client, think: false });
+  return new Agent({ projectRoot: workspace, logDir, client, think: false });
 }
 
 async function collectSession(

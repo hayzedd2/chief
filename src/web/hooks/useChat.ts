@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { DEFAULT_MODEL, type ChatController, type ServerConfig, type SessionSummary } from '../lib/chat';
+import {
+  DEFAULT_MODEL,
+  type ChatController,
+  type ServerConfig,
+  type SessionSummary,
+  type SwitchProjectResult,
+} from '../lib/chat';
+import { projectNameFromPath } from '../lib/project';
 import { parseSessionPath, sessionPath } from '../lib/sessionRoute';
 import type { PermissionDecider, UiEvent } from '../lib/types';
 
@@ -60,8 +67,8 @@ export function useChat(): ChatController {
   const [active, setActive] = useState(false);
   const [model, setModel] = useState(DEFAULT_MODEL);
   const [models, setModels] = useState<string[]>([DEFAULT_MODEL]);
-  const [workspace, setWorkspace] = useState('');
-  const [workspaceName, setWorkspaceName] = useState('workspace');
+  const [projectRoot, setProjectRoot] = useState('');
+  const [projectName, setProjectName] = useState('project');
   const [think, setThink] = useState(false);
   const [tokens, setTokens] = useState(0);
   const [files, setFiles] = useState<string[]>([]);
@@ -77,8 +84,11 @@ export function useChat(): ChatController {
   const stoppedRef = useRef(false);
   const currentSessionIdRef = useRef<string | null>(initialSessionRef.current);
   const loadSeqRef = useRef(0);
+  const filesSeqRef = useRef(0);
 
   const refreshFiles = useCallback(async (): Promise<string[]> => {
+    const seq = filesSeqRef.current + 1;
+    filesSeqRef.current = seq;
     try {
       const response = await fetch('/files');
       if (!response.ok) return [];
@@ -86,7 +96,7 @@ export function useChat(): ChatController {
       const list = Array.isArray(data.files)
         ? data.files.filter((item): item is string => typeof item === 'string')
         : [];
-      setFiles(list);
+      if (seq === filesSeqRef.current) setFiles(list);
       return list;
     } catch {
       return [];
@@ -155,6 +165,11 @@ export function useChat(): ChatController {
           : [];
         setEvents(loadedEvents);
         setTokens(tokensFromEvents(loadedEvents));
+        if (typeof detail.project_root === 'string' && detail.project_root.trim()) {
+          setProjectRoot(detail.project_root);
+          setProjectName(projectNameFromPath(detail.project_root));
+          void refreshFiles();
+        }
         currentSessionIdRef.current = id;
         setCurrentSessionId(id);
         if (historyMode === 'push') {
@@ -168,7 +183,7 @@ export function useChat(): ChatController {
         return false;
       }
     },
-    [refreshSessions],
+    [refreshFiles, refreshSessions],
   );
 
   const openSession = useCallback(
@@ -201,8 +216,10 @@ export function useChat(): ChatController {
             ? config.models
             : [config.model || DEFAULT_MODEL],
         );
-        setWorkspace(config.workspace || '');
-        setWorkspaceName(config.workspaceName || 'workspace');
+        if (!currentSessionIdRef.current) {
+          setProjectRoot(config.projectRoot || '');
+          setProjectName(config.projectName || projectNameFromPath(config.projectRoot || '') || 'project');
+        }
         setThink(Boolean(config.think));
         setTokens(typeof config.tokens === 'number' ? config.tokens : 0);
         setConnected(true);
@@ -467,6 +484,52 @@ export function useChat(): ChatController {
     [refreshSessions, resetToDraft],
   );
 
+  const switchProject = useCallback(
+    async (path: string): Promise<SwitchProjectResult> => {
+      if (activeRef.current) {
+        return { ok: false, error: 'Stop the current run before switching projects.' };
+      }
+      if (currentSessionIdRef.current) {
+        return { ok: false, error: 'This chat is locked to its project. Start a new chat to switch.' };
+      }
+      try {
+        const response = await fetch('/project', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path }),
+        });
+        const data = (await response.json().catch(() => null)) as unknown;
+        if (!response.ok) {
+          const message =
+            isRecord(data) && typeof data.error === 'string'
+              ? data.error
+              : `Could not switch project (${response.status})`;
+          setServerError(message);
+          return { ok: false, error: message };
+        }
+        if (!isRecord(data) || typeof data.projectRoot !== 'string') {
+          const message = 'Server returned an invalid project.';
+          setServerError(message);
+          return { ok: false, error: message };
+        }
+        setProjectRoot(data.projectRoot);
+        setProjectName(
+          typeof data.projectName === 'string' && data.projectName
+            ? data.projectName
+            : projectNameFromPath(data.projectRoot) || 'project',
+        );
+        setServerError(null);
+        await refreshFiles();
+        return { ok: true, projectRoot: data.projectRoot };
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : 'Could not switch project.';
+        setServerError(message);
+        return { ok: false, error: message };
+      }
+    },
+    [refreshFiles],
+  );
+
   const decide = useCallback<PermissionDecider>(async (id, decision) => {
     const response = await fetch('/approve', {
       method: 'POST',
@@ -484,8 +547,8 @@ export function useChat(): ChatController {
     active,
     model,
     models,
-    workspace,
-    workspaceName,
+    projectRoot,
+    projectName,
     think,
     tokens,
     files,
@@ -497,6 +560,7 @@ export function useChat(): ChatController {
     setThink,
     refreshFiles,
     refreshSessions,
+    switchProject,
     send,
     stop,
     newChat,

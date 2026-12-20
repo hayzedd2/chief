@@ -8,8 +8,8 @@ import {
   DENIED_MESSAGE,
   MAX_ITERATIONS,
   NUM_CTX,
-  SYSTEM_PROMPT,
   TEMPERATURE,
+  buildSystemPrompt,
   readThinkFlag,
   type AgentOptions,
   type ChatClient,
@@ -128,7 +128,7 @@ function makeAgent(
 ): { agent: Agent; client: FakeClient } {
   const client = new FakeClient(script);
   const agent = new Agent({
-    workspaceRoot: workspace,
+    projectRoot: workspace,
     logDir,
     client,
     think: false,
@@ -191,10 +191,12 @@ describe('Agent configuration', () => {
     ]);
 
     const messages = request.messages!;
-    expect(messages[0]).toEqual({ role: 'system', content: SYSTEM_PROMPT });
+    expect(messages[0]?.role).toBe('system');
+    expect(messages[0]?.content).toContain(`Project root: ${workspace}`);
+    expect(messages[0]?.content).toContain('hello.ts');
+    expect(messages[0]?.content).not.toContain('./workspace');
     expect(messages[1]).toEqual({ role: 'user', content: 'Do the thing' });
-    expect(SYSTEM_PROMPT.split('\n').length).toBeLessThanOrEqual(5);
-    expect(SYSTEM_PROMPT).toContain('./workspace');
+    expect(buildSystemPrompt(workspace)).toContain('relative to the project root');
     expect(MAX_ITERATIONS).toBe(10);
   });
 
@@ -270,7 +272,7 @@ describe('Agent configuration', () => {
     process.env.CHIEF_THINK = 'on';
     const agent = new Agent({
       client: new FakeClient([]),
-      workspaceRoot: workspace,
+      projectRoot: workspace,
       logDir,
     });
 

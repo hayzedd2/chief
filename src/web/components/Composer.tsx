@@ -52,7 +52,7 @@ const SLASH_COMMANDS: SlashCommand[] = [
   { name: '/new', description: 'Start a new chat', action: 'new' },
   { name: '/clear', description: 'Start a new chat', action: 'new' },
   { name: '/think', description: 'Toggle model thinking mode', action: 'think' },
-  { name: '/files', description: 'Toggle workspace files panel', action: 'files' },
+  { name: '/files', description: 'Toggle project files panel', action: 'files' },
 ];
 
 export function Composer({
@@ -213,12 +213,12 @@ export function Composer({
       {showFileMenu && !showSlashMenu ? (
         <div
           role="listbox"
-          aria-label="Workspace files"
+          aria-label="Project files"
           className="absolute right-[-1px] bottom-full left-[-1px] z-30 mb-1.5 max-h-60 overflow-y-auto  border border-[#343434] bg-[#1a1a1a] shadow-lg scrollbar-subtle"
         >
           <div className="flex items-center justify-between border-b border-[#282828] px-3 py-1.5">
             <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">
-              Attach workspace context
+              Attach project context
             </span>
             <button
               type="button"
@@ -235,8 +235,8 @@ export function Composer({
           {filteredFiles.length === 0 ? (
             <div className="px-3 py-3 text-xs text-muted-foreground">
               {files.length === 0
-                ? 'No files in workspace yet.'
-                : 'No matching workspace files.'}
+                ? 'No files in the project yet.'
+                : 'No matching project files.'}
             </div>
           ) : (
             filteredFiles.map((file, index) => (
@@ -354,8 +354,8 @@ export function Composer({
             setFileMenuOpen(next);
             if (next) void onRefreshFiles();
           }}
-          aria-label="Attach workspace file"
-          title="Attach workspace file"
+          aria-label="Attach project file"
+          title="Attach project file"
           className={cn(
             'inline-flex size-7 shrink-0 items-center justify-center rounded-md text-[#8e8e8e] transition-colors hover:bg-[#2a2a2a] hover:text-[#e4e4e4]',
             fileMenuOpen && 'bg-[#2a2a2a] text-[#e4e4e4]',

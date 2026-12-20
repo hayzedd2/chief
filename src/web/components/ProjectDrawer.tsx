@@ -16,9 +16,9 @@ import { highlightToHtml } from '@/lib/highlight';
 import { inferLanguageFromPath } from '@/lib/language';
 import { cn } from '@/lib/utils';
 
-interface WorkspaceDrawerProps {
-  workspaceName: string;
-  workspace: string;
+interface ProjectDrawerProps {
+  projectName: string;
+  projectRoot: string;
   files: string[];
   attachments: string[];
   onRefresh: () => Promise<string[]>;
@@ -26,15 +26,15 @@ interface WorkspaceDrawerProps {
   onClose: () => void;
 }
 
-export function WorkspaceDrawer({
-  workspaceName,
-  workspace,
+export function ProjectDrawer({
+  projectName,
+  projectRoot,
   files,
   attachments,
   onRefresh,
   onAttach,
   onClose,
-}: WorkspaceDrawerProps) {
+}: ProjectDrawerProps) {
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileContent, setFileContent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -104,7 +104,7 @@ export function WorkspaceDrawer({
     }
   }
 
-  async function refreshWorkspace() {
+  async function refreshProject() {
     const nextFiles = await onRefresh();
     if (!selectedFile) return;
     if (!nextFiles.includes(selectedFile)) {
@@ -204,13 +204,13 @@ export function WorkspaceDrawer({
     <Sidebar
       side="right"
       collapsible="none"
-      aria-label="Workspace files"
+      aria-label="Project files"
       className="!h-full !w-full min-h-0 min-w-0 flex-1 border-l-0 bg-[#161616] text-[#e4e4e4]"
     >
       <ResizablePanelGroup orientation="horizontal" className="h-full min-h-0 w-full">
         {/* File tree pane */}
         <ResizablePanel
-          id="workspace-tree"
+          id="project-tree"
           defaultSize="36"
           minSize="22"
           maxSize="55"
@@ -220,15 +220,15 @@ export function WorkspaceDrawer({
           <div className="flex h-full min-h-0 flex-col">
             <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[#242424] px-3">
               <span
-                title={workspace || workspaceName}
+                title={projectRoot || projectName}
                 className="min-w-0 truncate text-[13px] font-semibold text-[#e8e8e8]"
               >
-                {workspaceName || 'workspace'}
+                {projectName || 'project'}
               </span>
               <div className="flex shrink-0 items-center gap-0.5">
                 <button
                   type="button"
-                  onClick={() => void refreshWorkspace()}
+                  onClick={() => void refreshProject()}
                   title="Refresh files"
                   aria-label="Refresh files"
                   className="inline-flex size-6 items-center justify-center text-[#8a8a8a] transition-colors hover:bg-[#242424] hover:text-[#e4e4e4]"
@@ -256,7 +256,7 @@ export function WorkspaceDrawer({
                   if (event.key === 'Escape') setFilter('');
                 }}
                 placeholder="Filter files"
-                aria-label="Filter workspace files"
+                aria-label="Filter project files"
                 className="min-w-0 flex-1 bg-transparent text-[13px] text-[#e4e4e4] placeholder:text-[#777777] focus:outline-none"
               />
               {filter ? (
@@ -275,7 +275,7 @@ export function WorkspaceDrawer({
             <div className="min-h-0 flex-1 overflow-y-auto py-1.5 scrollbar-subtle">
               {visibleTree.length === 0 ? (
                 <div className="px-3 py-4 text-xs text-muted-foreground">
-                  {files.length === 0 ? 'No files inside workspace yet.' : 'No matching files.'}
+                  {files.length === 0 ? 'No files in the project yet.' : 'No matching files.'}
                 </div>
               ) : (
                 renderNodes(visibleTree, 0)
@@ -288,7 +288,7 @@ export function WorkspaceDrawer({
 
         {/* File editor pane */}
         <ResizablePanel
-          id="workspace-editor"
+          id="project-editor"
           defaultSize="64"
           minSize="45"
           className="flex min-h-0 min-w-0 flex-col"

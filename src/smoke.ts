@@ -2,24 +2,28 @@ import { Ollama } from 'ollama';
 import {
   DEFAULT_MODEL,
   NUM_CTX,
-  SYSTEM_PROMPT,
   TEMPERATURE,
+  buildSystemPrompt,
   readThinkFlag,
 } from './agent.js';
-import { createToolRegistry, defaultWorkspaceRoot } from './tools.js';
+import { buildProjectContext, defaultProjectRoot } from './project.js';
+import { createToolRegistry } from './tools.js';
 
 async function main(): Promise<void> {
   const model = process.env.OLLAMA_MODEL?.trim() || DEFAULT_MODEL;
-  const tools = createToolRegistry(defaultWorkspaceRoot()).toOllamaTools();
+  const projectRoot = defaultProjectRoot();
+  const tools = createToolRegistry(projectRoot).toOllamaTools();
   const client = new Ollama();
+  const projectContext = await buildProjectContext(projectRoot);
+  const systemPrompt = buildSystemPrompt(projectRoot, projectContext);
 
   let response;
   try {
     response = await client.chat({
       model,
       messages: [
-        { role: 'system', content: SYSTEM_PROMPT },
-        { role: 'user', content: 'List the files in the workspace' },
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: 'List the files in the project' },
       ],
       tools,
       think: readThinkFlag(process.env.CHIEF_THINK),

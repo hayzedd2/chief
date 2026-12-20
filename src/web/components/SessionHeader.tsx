@@ -17,7 +17,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { cn } from '@/lib/utils';
 
 interface SessionHeaderProps {
-  workspaceName: string;
+  projectName: string;
   title: string;
   tokens: number;
   connected: boolean;
@@ -37,7 +37,7 @@ function formatTokens(count: number): string {
 }
 
 export function SessionHeader({
-  workspaceName,
+  projectName,
   title,
   tokens,
   connected,
@@ -61,7 +61,7 @@ export function SessionHeader({
           )}
           aria-hidden="true"
         />
-        <span className="shrink-0 text-[13px] text-[#8f8f8f]">{workspaceName}</span>
+        <span className="shrink-0 text-[13px] text-[#8f8f8f]">{projectName}</span>
         <span className="shrink-0 text-[13px] text-[#555555]">/</span>
         <span className="min-w-0 truncate text-[13px] font-medium text-[#e4e4e4]">
           {title}
@@ -104,7 +104,7 @@ export function SessionHeader({
               className="gap-2 px-2.5 py-1.5 text-xs text-[#d4d4d4]"
             >
               <FolderOpen className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              Workspace files
+              Project files
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -160,8 +160,8 @@ export function SessionHeader({
           variant="ghost"
           size="icon-sm"
           onClick={onToggleFiles}
-          title={filesOpen ? 'Close workspace files' : 'Open workspace files'}
-          aria-label={filesOpen ? 'Close workspace files' : 'Open workspace files'}
+          title={filesOpen ? 'Close project files' : 'Open project files'}
+          aria-label={filesOpen ? 'Close project files' : 'Open project files'}
           aria-pressed={filesOpen}
           className={cn(
             'transition-colors',

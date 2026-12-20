@@ -38,7 +38,7 @@ describe('tool registry', () => {
 });
 
 describe('list_dir', () => {
-  it('lists files and directories in the workspace root by default', async () => {
+  it('lists files and directories in the project root by default', async () => {
     await writeFile(path.join(root, 'hello.ts'), 'hello');
     await mkdir(path.join(root, 'src'));
     await writeFile(path.join(root, '.env'), 'SECRET=1');
@@ -72,15 +72,15 @@ describe('list_dir', () => {
       path: `../${path.basename(outside)}`,
     });
     expect(traversal.ok).toBe(false);
-    expect(traversal.output).toContain('outside the workspace');
+    expect(traversal.output).toContain('outside the project');
 
     const absolute = await tools.execute('list_dir', { path: outside });
     expect(absolute.ok).toBe(false);
-    expect(absolute.output).toContain('outside the workspace');
+    expect(absolute.output).toContain('outside the project');
 
     const symlinked = await tools.execute('list_dir', { path: 'escape' });
     expect(symlinked.ok).toBe(false);
-    expect(symlinked.output).toMatch(/symlink|outside the workspace/);
+    expect(symlinked.output).toMatch(/symlink|outside the project/);
 
     const missing = await tools.execute('list_dir', { path: 'missing' });
     expect(missing.ok).toBe(false);
@@ -93,7 +93,7 @@ describe('list_dir', () => {
 });
 
 describe('read_file', () => {
-  it('reads a UTF-8 file and follows symlinks that stay inside the workspace', async () => {
+  it('reads a UTF-8 file and follows symlinks that stay inside the project', async () => {
     await writeFile(path.join(root, 'hello.ts'), 'console.log("hello");\n');
     await symlink('hello.ts', path.join(root, 'alias.ts'));
 
@@ -134,18 +134,18 @@ describe('read_file', () => {
       path: `../${path.basename(outside)}/secret.txt`,
     });
     expect(traversal.ok).toBe(false);
-    expect(traversal.output).toContain('outside the workspace');
+    expect(traversal.output).toContain('outside the project');
 
     const absolute = await tools.execute('read_file', {
       path: path.join(outside, 'secret.txt'),
     });
     expect(absolute.ok).toBe(false);
-    expect(absolute.output).toContain('outside the workspace');
+    expect(absolute.output).toContain('outside the project');
 
     for (const unsafe of ['leak.txt', 'escape/secret.txt', 'broken.txt']) {
       const result = await tools.execute('read_file', { path: unsafe });
       expect(result.ok, unsafe).toBe(false);
-      expect(result.output, unsafe).toMatch(/symlink|outside the workspace/);
+      expect(result.output, unsafe).toMatch(/symlink|outside the project/);
     }
 
     const missing = await tools.execute('read_file', { path: 'missing.txt' });
@@ -231,7 +231,7 @@ describe('write_file', () => {
       content: 'nope',
     });
     expect(traversal.ok).toBe(false);
-    expect(traversal.output).toContain('outside the workspace');
+    expect(traversal.output).toContain('outside the project');
     await expect(readFile(path.join(outside, 'escape.txt'), 'utf8')).rejects.toThrow();
 
     const absolute = await tools.execute('write_file', {
@@ -239,7 +239,7 @@ describe('write_file', () => {
       content: 'nope',
     });
     expect(absolute.ok).toBe(false);
-    expect(absolute.output).toContain('outside the workspace');
+    expect(absolute.output).toContain('outside the project');
     await expect(readFile(path.join(outside, 'escape.txt'), 'utf8')).rejects.toThrow();
 
     await mkdir(path.join(root, 'folder'));
@@ -337,7 +337,7 @@ describe('edit_file', () => {
 
     const leak = await tools.execute('edit_file', { path: 'leak.txt', old: 'untouched', new: 'x' });
     expect(leak.ok).toBe(false);
-    expect(leak.output).toMatch(/symlink|outside the workspace/);
+    expect(leak.output).toMatch(/symlink|outside the project/);
     expect(await readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('untouched');
 
     const traversal = await tools.execute('edit_file', {
@@ -346,7 +346,7 @@ describe('edit_file', () => {
       new: 'x',
     });
     expect(traversal.ok).toBe(false);
-    expect(traversal.output).toContain('outside the workspace');
+    expect(traversal.output).toContain('outside the project');
   });
 });
 
@@ -388,7 +388,7 @@ describe('delete_path', () => {
     expect((await tools.execute('list_dir', { path: '.' })).output).toBe('hello.ts');
   });
 
-  it('refuses to delete the workspace root, missing paths, and paths outside the workspace', async () => {
+  it('refuses to delete the project root, missing paths, and paths outside the project', async () => {
     await writeFile(path.join(root, 'hello.ts'), 'hello');
     await writeFile(path.join(outside, 'secret.txt'), 'untouched');
     await symlink(outside, path.join(root, 'escape'));
@@ -396,7 +396,7 @@ describe('delete_path', () => {
     for (const rootPath of ['.', './']) {
       const result = await tools.execute('delete_path', { path: rootPath });
       expect(result.ok, rootPath).toBe(false);
-      expect(result.output).toContain('workspace root');
+      expect(result.output).toContain('project root');
     }
     expect(await readFile(path.join(root, 'hello.ts'), 'utf8')).toBe('hello');
 
@@ -407,17 +407,17 @@ describe('delete_path', () => {
       path: `../${path.basename(outside)}/secret.txt`,
     });
     expect(traversal.ok).toBe(false);
-    expect(traversal.output).toContain('outside the workspace');
+    expect(traversal.output).toContain('outside the project');
 
     const absolute = await tools.execute('delete_path', {
       path: path.join(outside, 'secret.txt'),
     });
     expect(absolute.ok).toBe(false);
-    expect(absolute.output).toContain('outside the workspace');
+    expect(absolute.output).toContain('outside the project');
 
     const symlinked = await tools.execute('delete_path', { path: 'escape' });
     expect(symlinked.ok).toBe(false);
-    expect(symlinked.output).toMatch(/symlink|outside the workspace/);
+    expect(symlinked.output).toMatch(/symlink|outside the project/);
     expect(await readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('untouched');
   });
 });

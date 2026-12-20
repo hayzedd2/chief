@@ -1,7 +1,8 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
 import { ChiefDatabase, openDatabase, resolveDbPath } from '../src/db.js';
 import type { UiEvent } from '../src/events.js';
 
@@ -30,7 +31,7 @@ describe('ChiefDatabase migrations', () => {
   it('creates the schema with WAL, foreign keys, and a recorded user_version', () => {
     const db = new ChiefDatabase(dbPath);
     try {
-      expect(db.getSchemaVersion()).toBe(1);
+      expect(db.getSchemaVersion()).toBe(2);
       expect(db.connection.pragma('journal_mode', { simple: true })).toBe('wal');
       expect(db.connection.pragma('foreign_keys', { simple: true })).toBe(1);
 
@@ -41,6 +42,7 @@ describe('ChiefDatabase migrations', () => {
         'events',
         'messages',
         'sessions',
+        'settings',
       ]);
     } finally {
       db.close();
@@ -55,7 +57,7 @@ describe('ChiefDatabase migrations', () => {
 
     const second = new ChiefDatabase(dbPath);
     try {
-      expect(second.getSchemaVersion()).toBe(1);
+      expect(second.getSchemaVersion()).toBe(2);
       expect(second.getSession(session.id)).toMatchObject({
         id: session.id,
         title: 'Saved',
@@ -67,6 +69,37 @@ describe('ChiefDatabase migrations', () => {
       ]);
     } finally {
       second.close();
+    }
+  });
+
+  it('migrates version 1 databases to project-scoped sessions and settings', async () => {
+    await mkdir(path.dirname(dbPath), { recursive: true });
+    const legacy = new Database(dbPath);
+    legacy.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO sessions (id, title, created_at, updated_at)
+      VALUES ('legacy-session', 'Old chat', '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z');
+    `);
+    legacy.pragma('user_version = 1');
+    legacy.close();
+
+    const db = openDatabase(dbPath);
+    try {
+      expect(db.getSchemaVersion()).toBe(2);
+      expect(db.getSession('legacy-session')).toMatchObject({
+        id: 'legacy-session',
+        title: 'Old chat',
+        project_root: path.resolve(process.cwd(), 'workspace'),
+      });
+      db.setSetting('activeProject', '/tmp/project');
+      expect(db.getSetting('activeProject')).toBe('/tmp/project');
+    } finally {
+      db.close();
     }
   });
 
@@ -101,9 +134,11 @@ describe('ChiefDatabase sessions, events, and messages', () => {
   it('creates sessions and lists them newest-updated first', () => {
     const db = new ChiefDatabase(':memory:', { now: timestampClock() });
     try {
-      const first = db.createSession('First');
-      const second = db.createSession('Second');
+      const first = db.createSession('First', '/tmp/project-one');
+      const second = db.createSession('Second', '/tmp/project-two');
       const third = db.createSession('Third');
+      expect(db.getSession(first.id)?.project_root).toBe('/tmp/project-one');
+      expect(db.getSession(third.id)?.project_root).toBe('');
 
       expect(db.listSessions().map((session) => session.id)).toEqual([
         third.id,

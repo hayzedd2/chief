@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -151,10 +151,11 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 async function startServer(
   script: ScriptItem[],
   options: ScriptedClientOptions = {},
+  serverOptions: { useSavedProject?: boolean } = {},
 ): Promise<TestServer> {
   const client = new ScriptedClient(script, options);
   const server = createChiefServer({
-    workspaceRoot: workspace,
+    ...(serverOptions.useSavedProject ? {} : { projectRoot: workspace }),
     uiDir: path.join(root, 'ui'),
     dbPath,
     client,
@@ -465,6 +466,119 @@ describe('session API', () => {
       { type: 'assistant_text', text: 'I listed the files.' },
       { type: 'assistant_text', text: 'You have hello.ts.' },
     ]);
+  });
+
+  it('switches projects for new chats and keeps each existing session locked to its own folder', async () => {
+    const otherRoot = path.join(await realpath(root), 'other-project');
+    const realWorkspace = await realpath(workspace);
+    const realRoot = path.dirname(realWorkspace);
+    await mkdir(otherRoot, { recursive: true });
+    await writeFile(path.join(otherRoot, 'other.ts'), "console.log('other');\n");
+
+    const { baseUrl, client } = await startServer([
+      { content: 'Workspace reply.' },
+      { content: 'Other reply.' },
+    ]);
+
+    const initialConfig = await json(await fetch(`${baseUrl}/config`));
+    expect(initialConfig.projectRoot).toBe(realWorkspace);
+    expect(initialConfig.projectName).toBe('workspace');
+    expect((await json(await fetch(`${baseUrl}/files`))).files).toContain('hello.ts');
+
+    const directories = await json(await fetch(`${baseUrl}/directories?path=${encodeURIComponent(realRoot)}`));
+    expect(directories.path).toBe(realRoot);
+    expect(directories.parent).toBe(path.dirname(realRoot));
+    expect(directories.directories.map((entry: { name: string }) => entry.name)).toEqual(
+      expect.arrayContaining(['other-project', 'workspace']),
+    );
+
+    const workspaceSession = await createSession(baseUrl);
+    expect((await json(await fetch(`${baseUrl}/sessions/${workspaceSession.id}`))).project_root).toBe(
+      realWorkspace,
+    );
+
+    const switched = await fetch(`${baseUrl}/project`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: otherRoot }),
+    });
+    expect(switched.status).toBe(200);
+    expect(await switched.json()).toEqual({
+      projectRoot: otherRoot,
+      projectName: 'other-project',
+    });
+    expect((await json(await fetch(`${baseUrl}/config`))).projectRoot).toBe(otherRoot);
+    const otherFiles = (await json(await fetch(`${baseUrl}/files`))).files;
+    expect(otherFiles).toContain('other.ts');
+    expect(otherFiles).not.toContain('hello.ts');
+
+    // The session created before switching keeps its original project.
+    const otherSession = await createSession(baseUrl);
+    expect((await json(await fetch(`${baseUrl}/sessions/${otherSession.id}`))).project_root).toBe(
+      otherRoot,
+    );
+
+    // Use the workspace session while the active draft project is elsewhere.
+    await postChat(baseUrl, workspaceSession.id, 'Where are we?');
+    expect(client.requests[0]!.messages?.[0]?.content).toContain(`Project root: ${realWorkspace}`);
+    expect(client.requests[0]!.messages?.[0]?.content).toContain('hello.ts');
+    expect(client.requests[0]!.messages?.[0]?.content).not.toContain('other.ts');
+
+    await postChat(baseUrl, otherSession.id, 'And here?');
+    expect(client.requests[1]!.messages?.[0]?.content).toContain(`Project root: ${otherRoot}`);
+    expect(client.requests[1]!.messages?.[0]?.content).toContain('other.ts');
+
+    // Switching the active project back and loading a session restores that session's project.
+    await fetch(`${baseUrl}/project`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: realWorkspace }),
+    });
+    expect((await json(await fetch(`${baseUrl}/config`))).projectRoot).toBe(realWorkspace);
+    await fetch(`${baseUrl}/sessions/${otherSession.id}`);
+    expect((await json(await fetch(`${baseUrl}/config`))).projectRoot).toBe(otherRoot);
+    expect((await json(await fetch(`${baseUrl}/files`))).files).toContain('other.ts');
+
+    await fetch(`${baseUrl}/sessions/${workspaceSession.id}`);
+    expect((await json(await fetch(`${baseUrl}/config`))).projectRoot).toBe(realWorkspace);
+
+    const badPath = await fetch(`${baseUrl}/project`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: path.join(root, 'missing-project') }),
+    });
+    expect(badPath.status).toBe(400);
+    const notAFolder = await fetch(`${baseUrl}/project`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: path.join(workspace, 'hello.ts') }),
+    });
+    expect(notAFolder.status).toBe(400);
+    const missingPath = await fetch(`${baseUrl}/project`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(missingPath.status).toBe(400);
+  });
+
+  it('remembers the last selected project across server restarts', async () => {
+    const otherRoot = path.join(await realpath(root), 'remembered-project');
+    await mkdir(otherRoot, { recursive: true });
+
+    const first = await startServer([]);
+    const switched = await fetch(`${first.baseUrl}/project`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: otherRoot }),
+    });
+    expect(switched.status).toBe(200);
+    await first.close();
+
+    const second = await startServer([], {}, { useSavedProject: true });
+    const config = await json(await fetch(`${second.baseUrl}/config`));
+    expect(config.projectRoot).toBe(otherRoot);
+    expect(config.projectName).toBe('remembered-project');
   });
 
   it('rejects concurrent runs with 409 both per session and globally', async () => {
