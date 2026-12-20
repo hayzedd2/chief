@@ -2,7 +2,6 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
-  FileCode2,
   FolderOpen,
   Plus,
   RotateCcw,
@@ -11,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { FileTypeIcon } from '@/components/FileTypeIcon';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
 
@@ -242,7 +242,7 @@ export function Composer({
                   index === selectedIndex ? 'bg-[#262626] text-foreground' : 'text-[#cfcfcf] hover:bg-[#222222]',
                 )}
               >
-                <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <FileTypeIcon path={file} className="size-3.5 shrink-0" />
                 <span className="min-w-0 truncate">{file}</span>
               </button>
             ))
@@ -258,7 +258,7 @@ export function Composer({
               key={file}
               className="inline-flex items-center gap-1.5 rounded-md border border-[#343434] bg-[#252525] px-2 py-0.5 font-mono text-[11px] text-[#dedede]"
             >
-              <FileCode2 className="size-3 text-muted-foreground" aria-hidden="true" />
+              <FileTypeIcon path={file} className="size-3.5 shrink-0" />
               <span>{file}</span>
               <button
                 type="button"

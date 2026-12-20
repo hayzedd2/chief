@@ -1,4 +1,4 @@
-import { File, FileText, FlaskConical } from 'lucide-react';
+import { File, FileText, FlaskConical, GitBranch } from 'lucide-react';
 import { LANGUAGE_ICONS, type LanguageIconName } from '@/lib/languageIcons';
 import { cn } from '@/lib/utils';
 
@@ -86,6 +86,10 @@ export function FileTypeIcon({ path, className }: { path: string; className?: st
   // Test files (matching the screenshot's flask icon)
   if (/\.test\.[cm]?[jt]sx?$/.test(base) || /\.spec\.[cm]?[jt]sx?$/.test(base)) {
     return <FlaskConical className={cn('size-4 shrink-0 text-[#38bdf8]', className)} aria-hidden="true" />;
+  }
+
+  if (base === '.gitignore' || base === '.gitattributes' || base === '.gitmodules') {
+    return <GitBranch className={cn('size-4 shrink-0 text-[#f05033]', className)} aria-hidden="true" />;
   }
 
   // TSX / JSX React atom icon
