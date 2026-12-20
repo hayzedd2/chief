@@ -17,7 +17,7 @@ const components: Components = {
     const first = Children.toArray(children)[0];
     if (isValidElement<{ className?: string; children?: ReactNode }>(first)) {
       const language = normalizeLanguage(
-        /language-([\w+-]+)/.exec(first.props.className ?? '')?.[1],
+        /language-([^\s]+)/.exec(first.props.className ?? '')?.[1],
       );
       const code = flattenText(first.props.children).replace(/\n$/, '');
       return (

@@ -51,7 +51,7 @@ export function CodeBlock({
           maxHeightClass,
         )}
       >
-        <div className="flex min-w-max font-mono text-[13px] leading-6">
+        <div className="flex min-w-max font-mono text-[13px] leading-6 [tab-size:4]">
           {showLineNumbers ? (
             <pre
               aria-hidden="true"

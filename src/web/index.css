@@ -217,6 +217,29 @@
     color: #8c93a0;
   }
 
+  .hljs-subst {
+    color: #d4d4d8;
+  }
+
+  .hljs-code {
+    color: #98d39c;
+  }
+
+  .hljs-selector-pseudo,
+  .hljs-selector-attr,
+  .hljs-template-tag,
+  .hljs-variable.language_ {
+    color: #c792ea;
+  }
+
+  .hljs-title.function_.invoke__ {
+    color: #79b8ff;
+  }
+
+  .hljs-title.class_.inherited__ {
+    color: #e5c07b;
+  }
+
   .hljs-emphasis {
     font-style: italic;
   }
