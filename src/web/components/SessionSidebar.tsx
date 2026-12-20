@@ -1,4 +1,5 @@
-import { MessageSquare, Plus, Trash2 } from 'lucide-react';
+import { ChevronDown, MessageSquare, MoreHorizontal, SquarePen, Trash2 } from 'lucide-react';
+import { DropdownMenu as DropdownMenuPrimitive } from 'radix-ui';
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   AlertDialog,
@@ -15,12 +16,11 @@ import {
   SidebarContent,
   SidebarGroup,
   SidebarGroupContent,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
-  SidebarMenuAction,
   SidebarMenuButton,
   SidebarMenuItem,
+  SidebarTrigger,
   useSidebar,
 } from '@/components/ui/sidebar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -82,12 +82,13 @@ function SessionSidebarItem({
   const { state, isMobile } = useSidebar();
   const collapsed = state === 'collapsed' && !isMobile;
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const title = session.title.trim() || 'New chat';
   const relativeTime = formatRelativeTime(session.updated_at, now);
   const tooltip = active ? ACTIVE_RUN_TOOLTIP : collapsed ? title : null;
 
   return (
-    <SidebarMenuItem>
+    <SidebarMenuItem className="group/row">
       <SidebarTooltip content={tooltip} tabIndex={active ? 0 : undefined}>
         <SidebarMenuButton
           isActive={current}
@@ -97,43 +98,62 @@ function SessionSidebarItem({
           }}
           aria-label={title}
           className={cn(
-            'h-auto min-h-10 items-start gap-2 py-1.5 pr-7 text-[#c7c7c7] hover:bg-[#242424] hover:text-[#f0f0f0] data-active:bg-[#262626] data-active:text-[#f0f0f0]',
-            collapsed && 'items-center justify-center pr-2',
+            'h-9 rounded-lg px-3 text-[14px] font-normal text-[#ececec] hover:bg-[#242424] hover:text-white data-active:bg-[#2c2c2c] data-active:text-white',
+            !collapsed && 'pr-10',
+            collapsed && 'justify-center px-0',
           )}
         >
-          <MessageSquare
-            className={cn(
-              'mt-0.5 size-3.5 shrink-0 text-[#8a8a8a]',
-              collapsed && 'mt-0',
-              current && 'text-[#d4d4d4]',
-            )}
-            aria-hidden="true"
-          />
-          {collapsed ? null : (
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5 overflow-hidden">
-              <span className="truncate text-[13px] leading-4 font-medium">{title}</span>
-              <span className="truncate text-[11px] leading-4 text-[#818181]">
+          {collapsed ? (
+            <MessageSquare
+              className={cn('size-[18px] text-[#bdbdbd]', current && 'text-white')}
+              aria-hidden="true"
+            />
+          ) : (
+            <>
+              <span className="min-w-0 flex-1 truncate text-left">{title}</span>
+              <span className="shrink-0 text-[11px] text-[#7f7f7f] transition-opacity group-hover/row:opacity-0 group-focus-within/row:opacity-0">
                 {relativeTime}
               </span>
-            </span>
+            </>
           )}
         </SidebarMenuButton>
       </SidebarTooltip>
 
       {!active && !collapsed ? (
-        <SidebarMenuAction
-          type="button"
-          showOnHover
-          onClick={(event) => {
-            event.stopPropagation();
-            setConfirmOpen(true);
-          }}
-          aria-label={`Delete chat ${title}`}
-          title="Delete chat"
-          className="top-1/2 right-1.5 -translate-y-1/2 text-[#8a8a8a] hover:bg-[#333333] hover:text-[#e4e4e4]"
-        >
-          <Trash2 className="size-3.5" aria-hidden="true" />
-        </SidebarMenuAction>
+        <DropdownMenuPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen} modal={false}>
+          <DropdownMenuPrimitive.Trigger asChild>
+            <button
+              type="button"
+              aria-label={`Chat options for ${title}`}
+              className={cn(
+                'absolute top-1/2 right-1.5 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-[#b5b5b5] outline-none transition-opacity hover:bg-[#3a3a3a] hover:text-white focus-visible:bg-[#3a3a3a] focus-visible:text-white',
+                menuOpen
+                  ? 'opacity-100'
+                  : 'opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100',
+              )}
+            >
+              <MoreHorizontal className="size-4" aria-hidden="true" />
+            </button>
+          </DropdownMenuPrimitive.Trigger>
+          <DropdownMenuPrimitive.Portal>
+            <DropdownMenuPrimitive.Content
+              align="end"
+              sideOffset={4}
+              className="z-50 min-w-48 rounded-2xl border border-[#3d3d3d] bg-[#2a2a2a] p-1.5 text-[14px] text-[#ececec] shadow-xl outline-none data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95"
+            >
+              <DropdownMenuPrimitive.Item
+                onSelect={() => {
+                  setMenuOpen(false);
+                  setConfirmOpen(true);
+                }}
+                className="flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 text-[14px] text-[#e06c75] outline-none select-none hover:bg-[#383838] focus:bg-[#383838] data-[highlighted]:bg-[#383838]"
+              >
+                <Trash2 className="size-[18px]" aria-hidden="true" />
+                Delete
+              </DropdownMenuPrimitive.Item>
+            </DropdownMenuPrimitive.Content>
+          </DropdownMenuPrimitive.Portal>
+        </DropdownMenuPrimitive.Root>
       ) : null}
 
       <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
@@ -191,21 +211,23 @@ export function SessionSidebar({
       : null;
 
   return (
-    <Sidebar collapsible="icon" className="border-[#242424]">
-      <SidebarHeader className="gap-2 border-b border-[#242424] p-2">
+    <Sidebar collapsible="icon" className="border-[#1f1f1f]">
+      <SidebarHeader className="gap-0 px-3 pt-3 pb-2">
         <div
           className={cn(
-            'flex h-8 items-center gap-2 px-2 text-[15px] font-semibold tracking-tight text-[#ececec]',
+            'flex h-9 items-center justify-between gap-2',
             collapsed && 'justify-center px-0',
           )}
         >
-          <span className="inline-flex size-5 items-center justify-center rounded-md bg-[#e4e4e4] text-[11px] font-bold text-[#141414]">
-            C
-          </span>
-          {collapsed ? null : <span>chief</span>}
+          {collapsed ? null : (
+            <span className="text-[22px] leading-none font-semibold tracking-[-0.03em] text-[#f2f2f2]">
+              chief
+            </span>
+          )}
+          <SidebarTrigger className="text-[#b0b0b0] hover:bg-[#242424] hover:text-white" />
         </div>
 
-        <SidebarMenu>
+        <SidebarMenu className="mt-3">
           <SidebarMenuItem>
             <SidebarTooltip content={newChatTooltip} tabIndex={active ? 0 : undefined}>
               <SidebarMenuButton
@@ -215,12 +237,12 @@ export function SessionSidebar({
                 disabled={active}
                 aria-label="New chat"
                 className={cn(
-                  'h-9 border border-[#343434] bg-[#202020] px-2.5 text-[#e4e4e4] hover:border-[#474747] hover:bg-[#282828] hover:text-white',
+                  'h-10 rounded-lg bg-[#212121] px-3 text-[14px] font-normal text-[#f1f1f1] hover:bg-[#2c2c2c] hover:text-white disabled:opacity-50',
                   collapsed && 'justify-center px-0',
                 )}
               >
-                <Plus className="size-4" aria-hidden="true" />
-                {collapsed ? null : <span className="min-w-0 flex-1">New chat</span>}
+                <SquarePen className="size-[18px]" aria-hidden="true" />
+                {collapsed ? null : <span className="min-w-0 flex-1 text-left">New chat</span>}
               </SidebarMenuButton>
             </SidebarTooltip>
           </SidebarMenuItem>
@@ -228,15 +250,18 @@ export function SessionSidebar({
       </SidebarHeader>
 
       <SidebarContent>
-        <SidebarGroup className="p-2">
-          <SidebarGroupLabel className="h-7 px-2 text-[11px] font-medium tracking-wide text-[#7d7d7d] uppercase">
-            Chats
-          </SidebarGroupLabel>
+        <SidebarGroup className="px-3 py-2">
+          {collapsed ? null : (
+            <div className="mb-1.5 flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-[#b3b3b3]">
+              <span>Recents</span>
+              <ChevronDown className="size-3.5 text-[#8a8a8a]" aria-hidden="true" />
+            </div>
+          )}
           <SidebarGroupContent>
             {sessions.length === 0 ? (
               <div
                 className={cn(
-                  'px-2 py-3 text-xs text-[#7d7d7d]',
+                  'px-3 py-1 text-[14px] text-[#848484]',
                   collapsed && 'hidden',
                 )}
               >

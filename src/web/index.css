@@ -74,13 +74,13 @@
   --chart-4: #525252;
   --chart-5: #404040;
   --radius: 0.5rem;
-  --sidebar: #181818;
-  --sidebar-foreground: #e4e4e4;
+  --sidebar: #0b0b0b;
+  --sidebar-foreground: #ececec;
   --sidebar-primary: #d4d4d4;
   --sidebar-primary-foreground: #141414;
-  --sidebar-accent: #262626;
-  --sidebar-accent-foreground: #e4e4e4;
-  --sidebar-border: #2e2e2e;
+  --sidebar-accent: #2c2c2c;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #1f1f1f;
   --sidebar-ring: #525252;
   --diff-add-bg: rgba(74, 173, 114, 0.13);
   --diff-add-fg: #58c97a;

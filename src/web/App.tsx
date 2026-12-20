@@ -128,7 +128,7 @@ export default function App() {
         <SidebarInset className="min-h-0 min-w-0 flex-1 overflow-hidden bg-[#141414]">
           {isEmpty ? (
             <div className="relative flex min-h-0 flex-1 overflow-hidden">
-              <div className="absolute top-3 left-3 z-20">
+              <div className="absolute top-3 left-3 z-20 md:hidden">
                 <SidebarTrigger className="text-[#8c8c8c] hover:bg-[#222222] hover:text-[#e4e4e4]" />
               </div>
 

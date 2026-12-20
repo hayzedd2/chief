@@ -58,7 +58,7 @@ export function SessionHeader({
   return (
     <header className="flex h-11 shrink-0 items-center justify-between gap-4 border-b border-[#242424] bg-[#141414] px-3">
       <div className="flex min-w-0 items-center gap-2">
-        <SidebarTrigger className="shrink-0 text-[#8c8c8c] hover:bg-[#222222] hover:text-[#e4e4e4]" />
+        <SidebarTrigger className="shrink-0 text-[#8c8c8c] hover:bg-[#222222] hover:text-[#e4e4e4] md:hidden" />
 
         <span
           title={connected ? 'Connected to Chief server' : 'Disconnected'}
