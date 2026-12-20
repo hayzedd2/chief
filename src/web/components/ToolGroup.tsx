@@ -19,10 +19,10 @@ export function ToolGroup({
   const fileChanges = group.calls.filter(isFileChangeCall);
   const otherCalls = group.calls.filter((call) => !isFileChangeCall(call));
 
-  const otherPending = otherCalls.some((call) => call.permission?.state === 'pending');
-  const otherRunning = otherCalls.some(
-    (call) => call.status === 'running' || call.permission?.state === 'pending',
+  const otherPending = otherCalls.some(
+    (call) => call.status === 'running' && call.permission?.state === 'pending',
   );
+  const otherRunning = otherCalls.some((call) => call.status === 'running');
   const anyPending = hasPendingPermission(group);
   const anyRunning = isGroupRunning(group);
 

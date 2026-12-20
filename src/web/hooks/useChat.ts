@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { DEFAULT_MODEL, type ChatController, type ServerConfig } from '../lib/chat';
+import { DEFAULT_MODEL, type ChatController, type ServerConfig, type SessionSummary } from '../lib/chat';
+import { parseSessionPath, sessionPath } from '../lib/sessionRoute';
 import type { PermissionDecider, UiEvent } from '../lib/types';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -18,7 +19,43 @@ async function readErrorMessage(response: Response, fallback: string): Promise<s
   return `${fallback} (${response.status})`;
 }
 
+function updateHistory(path: string, replace: boolean): void {
+  if (typeof window === 'undefined') return;
+  if (window.location.pathname === path) return;
+  if (replace) {
+    window.history.replaceState(null, '', path);
+  } else {
+    window.history.pushState(null, '', path);
+  }
+}
+
+function parseSessionList(data: unknown): SessionSummary[] {
+  if (!Array.isArray(data)) return [];
+  return data.flatMap((entry): SessionSummary[] => {
+    if (!isRecord(entry)) return [];
+    if (typeof entry.id !== 'string' || typeof entry.updated_at !== 'string') return [];
+    return [
+      {
+        id: entry.id,
+        title: typeof entry.title === 'string' ? entry.title : '',
+        updated_at: entry.updated_at,
+      },
+    ];
+  });
+}
+
+function tokensFromEvents(events: readonly UiEvent[]): number {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!;
+    if (event.type === 'usage') return event.totalTokens;
+  }
+  return 0;
+}
+
 export function useChat(): ChatController {
+  const initialSessionRef = useRef<string | null>(
+    typeof window === 'undefined' ? null : parseSessionPath(window.location.pathname),
+  );
   const [events, setEvents] = useState<UiEvent[]>([]);
   const [active, setActive] = useState(false);
   const [model, setModel] = useState(DEFAULT_MODEL);
@@ -30,10 +67,16 @@ export function useChat(): ChatController {
   const [files, setFiles] = useState<string[]>([]);
   const [connected, setConnected] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [currentSessionId, setCurrentSessionId] = useState<string | null>(
+    initialSessionRef.current,
+  );
 
   const activeRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const stoppedRef = useRef(false);
+  const currentSessionIdRef = useRef<string | null>(initialSessionRef.current);
+  const loadSeqRef = useRef(0);
 
   const refreshFiles = useCallback(async (): Promise<string[]> => {
     try {
@@ -49,6 +92,96 @@ export function useChat(): ChatController {
       return [];
     }
   }, []);
+
+  const refreshSessions = useCallback(async (): Promise<void> => {
+    try {
+      const response = await fetch('/sessions');
+      if (!response.ok) return;
+      const data = (await response.json()) as unknown;
+      setSessions(parseSessionList(data));
+    } catch {
+      // Keep the existing list when the backend is unreachable.
+    }
+  }, []);
+
+  const resetToDraft = useCallback((historyMode: 'push' | 'replace' | 'none'): void => {
+    loadSeqRef.current += 1;
+    currentSessionIdRef.current = null;
+    setCurrentSessionId(null);
+    setEvents([]);
+    setTokens(0);
+    setServerError(null);
+    if (historyMode === 'push') {
+      updateHistory('/', false);
+    } else if (historyMode === 'replace') {
+      updateHistory('/', true);
+    }
+  }, []);
+
+  const loadSession = useCallback(
+    async (id: string, historyMode: 'push' | 'none'): Promise<boolean> => {
+      if (activeRef.current) return false;
+      const seq = loadSeqRef.current + 1;
+      loadSeqRef.current = seq;
+      setServerError(null);
+
+      try {
+        const response = await fetch(`/sessions/${encodeURIComponent(id)}`);
+        if (seq !== loadSeqRef.current || activeRef.current) return false;
+
+        if (response.status === 404) {
+          currentSessionIdRef.current = null;
+          setCurrentSessionId(null);
+          setEvents([]);
+          setTokens(0);
+          setServerError('Session not found.');
+          updateHistory('/', true);
+          void refreshSessions();
+          return false;
+        }
+
+        if (!response.ok) {
+          throw new Error(await readErrorMessage(response, 'Could not load chat'));
+        }
+
+        const detail = (await response.json()) as unknown;
+        if (seq !== loadSeqRef.current || activeRef.current) return false;
+        if (!isRecord(detail)) {
+          throw new Error('Server returned an invalid session.');
+        }
+
+        const loadedEvents = Array.isArray(detail.events)
+          ? (detail.events as UiEvent[])
+          : [];
+        setEvents(loadedEvents);
+        setTokens(tokensFromEvents(loadedEvents));
+        currentSessionIdRef.current = id;
+        setCurrentSessionId(id);
+        if (historyMode === 'push') {
+          updateHistory(sessionPath(id), false);
+        }
+        void refreshSessions();
+        return true;
+      } catch (cause) {
+        if (seq !== loadSeqRef.current) return false;
+        setServerError(cause instanceof Error ? cause.message : 'Could not load chat.');
+        return false;
+      }
+    },
+    [refreshSessions],
+  );
+
+  const openSession = useCallback(
+    async (id: string): Promise<void> => {
+      await loadSession(id, 'push');
+    },
+    [loadSession],
+  );
+
+  const newChat = useCallback((): void => {
+    if (activeRef.current) return;
+    resetToDraft('push');
+  }, [resetToDraft]);
 
   useEffect(() => {
     let cancelled = false;
@@ -92,6 +225,40 @@ export function useChat(): ChatController {
     };
   }, [refreshFiles]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      await refreshSessions();
+      if (cancelled) return;
+      const initialId = initialSessionRef.current;
+      if (initialId) {
+        await loadSession(initialId, 'none');
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadSession, refreshSessions]);
+
+  useEffect(() => {
+    function handlePopState() {
+      if (activeRef.current) {
+        const currentId = currentSessionIdRef.current;
+        updateHistory(currentId ? sessionPath(currentId) : '/', true);
+        return;
+      }
+      const id = parseSessionPath(window.location.pathname);
+      if (id) {
+        void loadSession(id, 'none');
+      } else {
+        resetToDraft('none');
+      }
+    }
+
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [loadSession, resetToDraft]);
+
   const send = useCallback(
     async (text: string, attachments: string[] = []): Promise<boolean> => {
       const prompt = text.trim();
@@ -104,8 +271,33 @@ export function useChat(): ChatController {
       setActive(true);
       setServerError(null);
 
+      let receivedAny = false;
+      let receivedUserMessage = false;
+      let sessionId = currentSessionIdRef.current;
+
       try {
-        const response = await fetch('/chat', {
+        if (!sessionId) {
+          const createResponse = await fetch('/sessions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({}),
+            signal: controller.signal,
+          });
+          if (!createResponse.ok) {
+            throw new Error(await readErrorMessage(createResponse, 'Could not create chat'));
+          }
+          const created = (await createResponse.json()) as unknown;
+          if (!isRecord(created) || typeof created.id !== 'string') {
+            throw new Error('Server returned an invalid session.');
+          }
+          sessionId = created.id;
+          currentSessionIdRef.current = sessionId;
+          setCurrentSessionId(sessionId);
+          updateHistory(sessionPath(sessionId), false);
+          void refreshSessions();
+        }
+
+        const response = await fetch(`/sessions/${encodeURIComponent(sessionId)}/chat`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -157,7 +349,13 @@ export function useChat(): ChatController {
 
             if (event.type === 'usage') {
               setTokens(event.totalTokens);
+              receivedAny = true;
               continue;
+            }
+
+            receivedAny = true;
+            if (event.type === 'user_message') {
+              receivedUserMessage = true;
             }
 
             if (event.type === 'interrupted') {
@@ -217,11 +415,13 @@ export function useChat(): ChatController {
           cause instanceof Error ? cause.message : 'Connection to Chief server failed.';
         setEvents((previous) => [
           ...previous,
-          { type: 'user_message', text: prompt },
-          { type: 'error', message },
-          { type: 'done' },
+          ...(receivedUserMessage ? [] : [{ type: 'user_message' as const, text: prompt }]),
+          { type: 'error' as const, message },
+          { type: 'done' as const },
         ]);
-        setServerError(message);
+        if (!receivedAny) {
+          setServerError(message);
+        }
         return false;
       } finally {
         if (abortRef.current === controller) {
@@ -229,9 +429,10 @@ export function useChat(): ChatController {
         }
         activeRef.current = false;
         setActive(false);
+        void refreshSessions();
       }
     },
-    [model, refreshFiles, think],
+    [model, refreshFiles, refreshSessions, think],
   );
 
   const stop = useCallback(async () => {
@@ -244,22 +445,28 @@ export function useChat(): ChatController {
     abortRef.current?.abort();
   }, []);
 
-  const reset = useCallback(async () => {
-    stoppedRef.current = true;
-    abortRef.current?.abort();
-    abortRef.current = null;
-    activeRef.current = false;
-    setActive(false);
-    setEvents([]);
-    setTokens(0);
-    setServerError(null);
-    try {
-      await fetch('/reset', { method: 'POST' });
-      await refreshFiles();
-    } catch {
-      // UI is already cleared; backend errors will show on next send
-    }
-  }, [refreshFiles]);
+  const deleteSession = useCallback(
+    async (id: string): Promise<boolean> => {
+      if (activeRef.current) return false;
+      try {
+        const response = await fetch(`/sessions/${encodeURIComponent(id)}`, {
+          method: 'DELETE',
+        });
+        if (!response.ok && response.status !== 404) {
+          throw new Error(await readErrorMessage(response, 'Could not delete chat'));
+        }
+        await refreshSessions();
+        if (currentSessionIdRef.current === id) {
+          resetToDraft('replace');
+        }
+        return true;
+      } catch (cause) {
+        setServerError(cause instanceof Error ? cause.message : 'Could not delete chat.');
+        return false;
+      }
+    },
+    [refreshSessions, resetToDraft],
+  );
 
   const decide = useCallback<PermissionDecider>(async (id, decision) => {
     const response = await fetch('/approve', {
@@ -283,14 +490,19 @@ export function useChat(): ChatController {
     think,
     tokens,
     files,
+    sessions,
+    currentSessionId,
     serverError,
     connected,
     setModel,
     setThink,
     refreshFiles,
+    refreshSessions,
     send,
     stop,
-    reset,
+    newChat,
+    openSession,
+    deleteSession,
     decide,
   };
 }

@@ -3,10 +3,11 @@ import {
   MoreHorizontal,
   PanelRight,
   Plus,
-  RotateCcw,
   Sparkles,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { SidebarTrigger } from '@/components/ui/sidebar';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
 interface SessionHeaderProps {
@@ -16,9 +17,10 @@ interface SessionHeaderProps {
   connected: boolean;
   think: boolean;
   filesOpen: boolean;
+  active: boolean;
   onToggleFiles: () => void;
   onToggleThink: () => void;
-  onReset: () => Promise<void>;
+  onNewChat: () => void;
 }
 
 function formatTokens(count: number): string {
@@ -35,9 +37,10 @@ export function SessionHeader({
   connected,
   think,
   filesOpen,
+  active,
   onToggleFiles,
   onToggleThink,
-  onReset,
+  onNewChat,
 }: SessionHeaderProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -53,8 +56,10 @@ export function SessionHeader({
   }, []);
 
   return (
-    <header className="flex h-11 shrink-0 items-center justify-between gap-4 border-b border-[#242424] bg-[#141414] px-4">
+    <header className="flex h-11 shrink-0 items-center justify-between gap-4 border-b border-[#242424] bg-[#141414] px-3">
       <div className="flex min-w-0 items-center gap-2">
+        <SidebarTrigger className="shrink-0 text-[#8c8c8c] hover:bg-[#222222] hover:text-[#e4e4e4]" />
+
         <span
           title={connected ? 'Connected to Chief server' : 'Disconnected'}
           className={cn(
@@ -84,14 +89,17 @@ export function SessionHeader({
             <div className="absolute top-full left-0 z-30 mt-1 w-60 overflow-hidden rounded-lg border border-[#343434] bg-[#1a1a1a] p-1 shadow-lg">
               <button
                 type="button"
+                disabled={active}
+                title={active ? 'Stop the current run to start a new chat.' : undefined}
                 onClick={() => {
+                  if (active) return;
                   setMenuOpen(false);
-                  void onReset();
+                  onNewChat();
                 }}
-                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs text-[#d4d4d4] hover:bg-[#262626]"
+                className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-xs text-[#d4d4d4] hover:bg-[#262626] disabled:pointer-events-none disabled:opacity-40"
               >
-                <RotateCcw className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                New session
+                <Plus className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                New chat
               </button>
               <button
                 type="button"
@@ -137,15 +145,34 @@ export function SessionHeader({
           <span className="tabular-nums">{formatTokens(tokens)}</span>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void onReset()}
-          title="New session"
-          aria-label="New session"
-          className="inline-flex size-7 items-center justify-center rounded-md text-[#8c8c8c] transition-colors hover:bg-[#222222] hover:text-[#e4e4e4]"
-        >
-          <Plus className="size-4" aria-hidden="true" />
-        </button>
+        {active ? (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span className="inline-flex" tabIndex={0}>
+                <button
+                  type="button"
+                  disabled
+                  title="Stop the current run to start a new chat."
+                  aria-label="New chat"
+                  className="inline-flex size-7 items-center justify-center rounded-md text-[#8c8c8c] opacity-40"
+                >
+                  <Plus className="size-4" aria-hidden="true" />
+                </button>
+              </span>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Stop the current run to start a new chat.</TooltipContent>
+          </Tooltip>
+        ) : (
+          <button
+            type="button"
+            onClick={onNewChat}
+            title="New chat"
+            aria-label="New chat"
+            className="inline-flex size-7 items-center justify-center rounded-md text-[#8c8c8c] transition-colors hover:bg-[#222222] hover:text-[#e4e4e4]"
+          >
+            <Plus className="size-4" aria-hidden="true" />
+          </button>
+        )}
 
         <button
           type="button"

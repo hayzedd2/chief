@@ -27,7 +27,7 @@ interface ComposerProps {
   onRefreshFiles: () => Promise<string[]>;
   onSend: (text: string, attachments?: string[]) => Promise<boolean>;
   onStop: () => Promise<void>;
-  onReset: () => Promise<void>;
+  onNewChat: () => void;
   onToggleFiles: () => void;
   autoFocus?: boolean;
 }
@@ -39,8 +39,8 @@ interface SlashCommand {
 }
 
 const SLASH_COMMANDS: SlashCommand[] = [
-  { name: '/new', description: 'Start a new conversation session', action: 'new' },
-  { name: '/clear', description: 'Clear transcript and reset history', action: 'new' },
+  { name: '/new', description: 'Start a new chat', action: 'new' },
+  { name: '/clear', description: 'Start a new chat', action: 'new' },
   { name: '/think', description: 'Toggle model thinking mode', action: 'think' },
   { name: '/files', description: 'Toggle workspace files panel', action: 'files' },
 ];
@@ -58,7 +58,7 @@ export function Composer({
   onRefreshFiles,
   onSend,
   onStop,
-  onReset,
+  onNewChat,
   onToggleFiles,
   autoFocus = false,
 }: ComposerProps) {
@@ -128,7 +128,7 @@ export function Composer({
   function runSlashCommand(command: SlashCommand) {
     setValue('');
     if (command.action === 'new') {
-      void onReset();
+      if (!active) onNewChat();
     } else if (command.action === 'think') {
       onThinkChange(!think);
     } else if (command.action === 'files') {
@@ -435,14 +435,16 @@ export function Composer({
                 </button>
                 <button
                   type="button"
+                  disabled={active}
                   onClick={() => {
+                    if (active) return;
                     setModelMenuOpen(false);
-                    void onReset();
+                    onNewChat();
                   }}
-                  className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs text-[#c7c7c7] transition-colors hover:bg-[#262626]"
+                  className="flex w-full items-center gap-1.5 px-2 py-1.5 text-left text-xs text-[#c7c7c7] transition-colors hover:bg-[#262626] disabled:pointer-events-none disabled:opacity-40"
                 >
                   <RotateCcw className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  New session
+                  New chat
                 </button>
               </div>
             </div>
