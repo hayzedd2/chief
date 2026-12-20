@@ -44,6 +44,8 @@ export interface AssistantDisplayItem {
   type: 'assistant';
   id: string;
   text: string;
+  durationMs?: number;
+  tokensPerSecond?: number;
 }
 
 export interface ToolGroupDisplayItem {

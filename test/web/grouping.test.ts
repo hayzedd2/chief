@@ -236,6 +236,8 @@ describe('groupEvents', () => {
         promptTokens: 1,
         evalTokens: 2,
         totalTokens: 3,
+        durationMs: 4200,
+        tokensPerSecond: 12.5,
       },
       { type: 'assistant_delta', text: 'ld**' },
       { type: 'assistant_text', text: 'Hello **world**' },
@@ -245,10 +247,20 @@ describe('groupEvents', () => {
     const items = groupEvents(events);
     expect(items).toHaveLength(2);
     expect(items[0]).toMatchObject({ type: 'user', text: 'Show me' });
-    expect(items[1]).toMatchObject({ type: 'assistant', text: 'Hello **world**' });
+    expect(items[1]).toMatchObject({
+      type: 'assistant',
+      text: 'Hello **world**',
+      durationMs: 4200,
+      tokensPerSecond: 12.5,
+    });
 
     const partial = groupEvents(events.slice(0, 4));
-    expect(partial[1]).toMatchObject({ type: 'assistant', text: 'Hello **wor' });
+    expect(partial[1]).toMatchObject({
+      type: 'assistant',
+      text: 'Hello **wor',
+      durationMs: 4200,
+      tokensPerSecond: 12.5,
+    });
   });
 
   it('closes a streamed assistant item before later tool groups and keeps separate final messages apart', () => {

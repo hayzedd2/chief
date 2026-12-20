@@ -347,13 +347,10 @@ export function useChat(): ChatController {
               continue;
             }
 
+            receivedAny = true;
             if (event.type === 'usage') {
               setTokens(event.totalTokens);
-              receivedAny = true;
-              continue;
             }
-
-            receivedAny = true;
             if (event.type === 'user_message') {
               receivedUserMessage = true;
             }

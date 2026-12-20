@@ -62,6 +62,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
   const items: DisplayItem[] = [];
   let current: ToolGroupDisplayItem | null = null;
   let activeAssistant: AssistantDisplayItem | null = null;
+  let pendingMetrics: { durationMs?: number; tokensPerSecond?: number } | null = null;
 
   const closeGroup = () => {
     current = null;
@@ -69,6 +70,15 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
   const closeAssistant = () => {
     activeAssistant = null;
+  };
+
+  const applyMetrics = (
+    item: AssistantDisplayItem,
+    metrics: { durationMs?: number; tokensPerSecond?: number } | null,
+  ) => {
+    if (!metrics) return;
+    if (metrics.durationMs !== undefined) item.durationMs = metrics.durationMs;
+    if (metrics.tokensPerSecond !== undefined) item.tokensPerSecond = metrics.tokensPerSecond;
   };
 
   const ensureGroup = (callId: string): ToolGroupDisplayItem => {
@@ -89,6 +99,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
       case 'user_message':
         closeGroup();
         closeAssistant();
+        pendingMetrics = null;
         items.push({ type: 'user', id: `user-${index}`, text: event.text });
         break;
 
@@ -98,6 +109,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
           activeAssistant.text += event.text;
         } else {
           activeAssistant = { type: 'assistant', id: `assistant-${index}`, text: event.text };
+          applyMetrics(activeAssistant, pendingMetrics);
           items.push(activeAssistant);
         }
         break;
@@ -106,14 +118,23 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
         closeGroup();
         if (activeAssistant) {
           activeAssistant.text = event.text;
+          applyMetrics(activeAssistant, pendingMetrics);
           activeAssistant = null;
         } else {
-          items.push({ type: 'assistant', id: `assistant-${index}`, text: event.text });
+          const item: AssistantDisplayItem = {
+            type: 'assistant',
+            id: `assistant-${index}`,
+            text: event.text,
+          };
+          applyMetrics(item, pendingMetrics);
+          items.push(item);
         }
+        pendingMetrics = null;
         break;
 
       case 'tool_start': {
         closeAssistant();
+        pendingMetrics = null;
         const group = ensureGroup(event.id);
         const existing = group.calls.find((call) => call.id === event.id);
         if (existing) {
@@ -198,27 +219,46 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
       case 'error':
         closeGroup();
         closeAssistant();
+        pendingMetrics = null;
         items.push({ type: 'error', id: `error-${index}`, message: event.message });
         break;
 
       case 'compacted':
         closeGroup();
         closeAssistant();
+        pendingMetrics = null;
         items.push({ type: 'divider', id: `divider-${index}`, label: 'Compacted' });
         break;
 
       case 'interrupted':
         closeGroup();
         closeAssistant();
+        pendingMetrics = null;
         items.push({ type: 'divider', id: `divider-${index}`, label: 'Interrupted' });
         break;
 
-      case 'usage':
+      case 'usage': {
+        const metrics: { durationMs?: number; tokensPerSecond?: number } = {};
+        if (typeof event.durationMs === 'number' && event.durationMs > 0) {
+          metrics.durationMs = event.durationMs;
+        }
+        if (typeof event.tokensPerSecond === 'number' && event.tokensPerSecond > 0) {
+          metrics.tokensPerSecond = event.tokensPerSecond;
+        }
+        pendingMetrics =
+          metrics.durationMs !== undefined || metrics.tokensPerSecond !== undefined
+            ? metrics
+            : null;
+        if (activeAssistant) {
+          applyMetrics(activeAssistant, pendingMetrics);
+        }
         break;
+      }
 
       case 'done':
         closeGroup();
         closeAssistant();
+        pendingMetrics = null;
         break;
     }
   }

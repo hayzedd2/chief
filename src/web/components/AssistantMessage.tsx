@@ -1,13 +1,38 @@
 import { CopyButton } from '@/components/CopyButton';
 import { Markdown } from '@/components/Markdown';
+import { formatDuration, formatTokensPerSecond } from '@/lib/messageMetrics';
 
-export function AssistantMessage({ text }: { text: string }) {
+interface AssistantMessageProps {
+  text: string;
+  durationMs?: number;
+  tokensPerSecond?: number;
+}
+
+export function AssistantMessage({ text, durationMs, tokensPerSecond }: AssistantMessageProps) {
+  const hasMetrics =
+    (typeof durationMs === 'number' && durationMs > 0) ||
+    (typeof tokensPerSecond === 'number' && tokensPerSecond > 0);
+
   return (
-    <div className="group/message relative">
-      <div className="pr-7">
-        <Markdown>{text}</Markdown>
-      </div>
-      <div className="absolute top-0 right-0 opacity-0 transition-opacity duration-150 group-hover/message:opacity-100 focus-within:opacity-100 max-sm:opacity-100">
+    <div className="group/message">
+      <Markdown>{text}</Markdown>
+      <div className="mt-2 flex items-center gap-2.5" role="group" aria-label="Message actions">
+        {hasMetrics ? (
+          <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
+            {typeof durationMs === 'number' && durationMs > 0 ? (
+              <span>{formatDuration(durationMs)}</span>
+            ) : null}
+            {typeof durationMs === 'number' &&
+            durationMs > 0 &&
+            typeof tokensPerSecond === 'number' &&
+            tokensPerSecond > 0 ? (
+              <span aria-hidden="true">·</span>
+            ) : null}
+            {typeof tokensPerSecond === 'number' && tokensPerSecond > 0 ? (
+              <span>{formatTokensPerSecond(tokensPerSecond)}</span>
+            ) : null}
+          </span>
+        ) : null}
         <CopyButton text={text} tooltip="Copy message" />
       </div>
     </div>

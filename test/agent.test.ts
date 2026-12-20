@@ -29,6 +29,10 @@ interface ScriptResponse {
   tool_calls?: ScriptToolCall[];
   /** Optional streamed content increments (the final response gets the joined text). */
   chunks?: string[];
+  total_duration?: number;
+  prompt_eval_count?: number;
+  eval_count?: number;
+  eval_duration?: number;
 }
 
 type ScriptItem = ScriptResponse | Error;
@@ -69,12 +73,12 @@ class FakeClient implements ChatClient {
       },
       done,
       done_reason: done ? 'stop' : '',
-      total_duration: 0,
+      total_duration: done ? (next.total_duration ?? 0) : 0,
       load_duration: 0,
-      prompt_eval_count: 0,
+      prompt_eval_count: done ? (next.prompt_eval_count ?? 0) : 0,
       prompt_eval_duration: 0,
-      eval_count: 0,
-      eval_duration: 0,
+      eval_count: done ? (next.eval_count ?? 0) : 0,
+      eval_duration: done ? (next.eval_duration ?? 0) : 0,
     });
 
     if (!request.stream) return build(next.content ?? '', true);
@@ -219,6 +223,46 @@ describe('Agent configuration', () => {
     expect(log).toHaveLength(1);
     expect(log[0].response.message.content).toBe('Hello **world**');
     expect(log[0].response.message.thinking).toBe('hidden chain');
+  });
+
+  it('reports response duration and generation speed from Ollama usage metadata', async () => {
+    const { agent } = makeAgent([
+      {
+        content: 'Hello **world**',
+        chunks: ['Hello ', '**world**'],
+        total_duration: 4_500_000_000,
+        prompt_eval_count: 100,
+        eval_count: 20,
+        eval_duration: 2_000_000_000,
+      },
+    ]);
+    const usages: unknown[] = [];
+    const events: AgentEvent[] = [];
+    for await (const event of agent.run('Say hello', {
+      onUsage: (usage) => usages.push(usage),
+    })) {
+      events.push(event);
+    }
+
+    expect(usages).toEqual([
+      {
+        promptTokens: 100,
+        evalTokens: 20,
+        totalTokens: 120,
+        durationMs: 4500,
+        tokensPerSecond: 10,
+      },
+    ]);
+    expect(events.map((event) => event.type)).toEqual([
+      'user_message',
+      'assistant_delta',
+      'assistant_delta',
+      'assistant_text',
+      'done',
+    ]);
+
+    const persisted = await readLog(agent);
+    expect(persisted).toHaveLength(1);
   });
 
   it('reads OLLAMA_MODEL and CHIEF_THINK from the environment', () => {

@@ -22,6 +22,10 @@ interface ScriptResponse {
   content?: string;
   tool_calls?: ScriptToolCall[];
   chunks?: Array<string | ScriptChunk>;
+  total_duration?: number;
+  prompt_eval_count?: number;
+  eval_count?: number;
+  eval_duration?: number;
 }
 
 type ScriptItem = ScriptResponse | Error;
@@ -78,12 +82,12 @@ class ScriptedClient implements ChatClient {
       },
       done,
       done_reason: done ? 'stop' : '',
-      total_duration: 0,
+      total_duration: done ? (next.total_duration ?? 0) : 0,
       load_duration: 0,
-      prompt_eval_count: 0,
+      prompt_eval_count: done ? (next.prompt_eval_count ?? 0) : 0,
       prompt_eval_duration: 0,
-      eval_count: 0,
-      eval_duration: 0,
+      eval_count: done ? (next.eval_count ?? 0) : 0,
+      eval_duration: done ? (next.eval_duration ?? 0) : 0,
     });
 
     if (!request.stream) return build(next.content ?? '', true);
@@ -321,6 +325,10 @@ describe('session API', () => {
       {
         content: 'Hello world',
         chunks: ['Hello ', { content: 'world', before: gate.promise }],
+        total_duration: 3_250_000_000,
+        prompt_eval_count: 5,
+        eval_count: 10,
+        eval_duration: 2_000_000_000,
       },
     ]);
     const session = await createSession(baseUrl);
@@ -374,6 +382,14 @@ describe('session API', () => {
       'done',
     ]);
     expect(remaining[0]).toEqual({ type: 'assistant_delta', text: 'world' });
+    expect(remaining[1]).toEqual({
+      type: 'usage',
+      promptTokens: 5,
+      evalTokens: 10,
+      totalTokens: 15,
+      durationMs: 3250,
+      tokensPerSecond: 5,
+    });
     expect(remaining[2]).toEqual({ type: 'assistant_text', text: 'Hello world' });
 
     const detail = await json<Record<string, any>>(

@@ -70,6 +70,10 @@ export interface UsageEvent {
   promptTokens: number;
   evalTokens: number;
   totalTokens: number;
+  /** Total model runtime in milliseconds, when reported by Ollama. */
+  durationMs?: number;
+  /** Generation speed in tokens per second, when reported by Ollama. */
+  tokensPerSecond?: number;
 }
 
 export type AgentEvent =

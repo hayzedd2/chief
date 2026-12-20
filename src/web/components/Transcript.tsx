@@ -35,7 +35,11 @@ export function Transcript({ items, active, onDecision }: TranscriptProps) {
           case 'assistant':
             return (
               <div key={item.id} className={wrapperClass}>
-                <AssistantMessage text={item.text} />
+                <AssistantMessage
+                  text={item.text}
+                  durationMs={item.durationMs}
+                  tokensPerSecond={item.tokensPerSecond}
+                />
               </div>
             );
           case 'toolGroup':

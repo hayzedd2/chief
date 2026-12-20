@@ -363,6 +363,10 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
                 promptTokens: usage.promptTokens,
                 evalTokens: usage.evalTokens,
                 totalTokens: usage.totalTokens,
+                ...(usage.durationMs !== undefined ? { durationMs: usage.durationMs } : {}),
+                ...(usage.tokensPerSecond !== undefined
+                  ? { tokensPerSecond: usage.tokensPerSecond }
+                  : {}),
               });
             },
           })) {

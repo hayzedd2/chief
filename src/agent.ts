@@ -48,6 +48,8 @@ export interface UsageInfo {
   promptTokens: number;
   evalTokens: number;
   totalTokens: number;
+  durationMs?: number;
+  tokensPerSecond?: number;
 }
 
 export interface SessionRunContext {
@@ -336,10 +338,25 @@ export class Agent {
         if (runOptions.onUsage) {
           const promptTokens = typeof response.prompt_eval_count === 'number' ? response.prompt_eval_count : 0;
           const evalTokens = typeof response.eval_count === 'number' ? response.eval_count : 0;
-          const usage = {
+          const totalNs =
+            typeof response.total_duration === 'number' && response.total_duration > 0
+              ? response.total_duration
+              : typeof response.eval_duration === 'number' && response.eval_duration > 0
+                ? response.eval_duration
+                : 0;
+          const evalNs =
+            typeof response.eval_duration === 'number' && response.eval_duration > 0
+              ? response.eval_duration
+              : 0;
+          const durationMs = totalNs > 0 ? Math.round(totalNs / 1_000_000) : 0;
+          const tokensPerSecond =
+            evalNs > 0 && evalTokens > 0 ? evalTokens / (evalNs / 1_000_000_000) : 0;
+          const usage: UsageInfo = {
             promptTokens,
             evalTokens,
             totalTokens: promptTokens + evalTokens,
+            ...(durationMs > 0 ? { durationMs } : {}),
+            ...(tokensPerSecond > 0 ? { tokensPerSecond } : {}),
           };
           if (session) {
             persistEvent({ type: 'usage', ...usage });
