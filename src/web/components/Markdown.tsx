@@ -107,7 +107,7 @@ const components: Components = {
     );
   },
   td({ children }) {
-    return <td className="border-b border-border px-3 py-2 align-top leading-6 last:border-b-0">{children}</td>;
+    return <td className="border-b border-border px-3 py-2 align-top leading-6">{children}</td>;
   },
   tr({ children }) {
     return <tr className="[&:last-child>td]:border-b-0">{children}</tr>;
