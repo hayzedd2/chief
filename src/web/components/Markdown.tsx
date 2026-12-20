@@ -31,7 +31,7 @@ const components: Components = {
     }
 
     return (
-      <pre className="my-4 overflow-x-auto rounded-xl border border-border bg-card/50 p-4 font-mono text-[13px] leading-6">
+      <pre className="my-4 overflow-x-auto rounded-lg border border-border bg-[#171717] p-4 font-mono text-[13px] leading-6">
         {children}
       </pre>
     );
@@ -91,7 +91,7 @@ const components: Components = {
   },
   table({ children }) {
     return (
-      <div className="scrollbar-subtle my-4 w-full overflow-x-auto rounded-xl border border-border">
+      <div className="scrollbar-subtle my-4 w-full overflow-x-auto rounded-lg border border-border">
         <table className="w-full border-collapse text-left text-sm">{children}</table>
       </div>
     );
@@ -147,7 +147,7 @@ const components: Components = {
 
 export function Markdown({ children }: { children: string }) {
   return (
-    <div className="markdown-content text-[15px] leading-7 sm:text-base">
+    <div className="markdown-content text-[14px] leading-7 text-[#e0e0e0]">
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
         {children}
       </ReactMarkdown>

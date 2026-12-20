@@ -26,11 +26,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function stringArg(args: unknown, key: string): string | undefined {
+/** Read a string field from a tool's parsed arguments. */
+export function getStringArg(args: unknown, key: string): string | undefined {
   if (!isRecord(args)) return undefined;
   const value = args[key];
   return typeof value === 'string' ? value : undefined;
 }
+
+const stringArg = getStringArg;
 
 /** Short mono summary for a call row; full value is shown in a tooltip. */
 export function summarizeToolCall(call: ToolCall): string {
@@ -71,14 +74,14 @@ function ListDirResult({ call }: ToolRendererProps) {
 
   if (entries.length === 0) {
     return (
-      <p className="rounded-lg border border-border/70 bg-card/30 px-3 py-2 text-xs text-muted-foreground">
+      <p className="rounded-md border border-border bg-[#171717] px-3 py-2 text-xs text-muted-foreground">
         {output || 'Directory is empty.'}
       </p>
     );
   }
 
   return (
-    <ul className="divide-y divide-border/60 overflow-hidden rounded-lg border border-border/70 bg-card/30">
+    <ul className="divide-y divide-border overflow-hidden rounded-md border border-border bg-[#171717]">
       {entries.map((entry) => {
         const isDirectory = entry.endsWith('/');
         const isSymlink = entry.endsWith('@');
@@ -141,7 +144,7 @@ function EditFileResult({ call }: ToolRendererProps) {
 
 function GenericResult({ call }: ToolRendererProps) {
   return (
-    <pre className="scrollbar-subtle rounded-lg border border-border/70 bg-card/40 p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
+    <pre className="scrollbar-subtle rounded-md border border-border bg-[#171717] p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
       {call.result?.output ?? ''}
     </pre>
   );

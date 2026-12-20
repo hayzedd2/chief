@@ -35,11 +35,11 @@ export function CodeBlock({
   return (
     <div
       className={cn(
-        'overflow-hidden rounded-xl border border-border bg-card/50',
+        'overflow-hidden rounded-lg border border-border bg-[#171717]',
         className,
       )}
     >
-      <div className="flex h-9 items-center justify-between gap-2 border-b border-border bg-muted/20 pr-1.5 pl-3.5">
+      <div className="flex h-8 items-center justify-between gap-2 border-b border-border bg-[#1d1d1d] pr-1.5 pl-3">
         <span className="font-mono text-[11px] font-medium tracking-wide text-muted-foreground">
           {language.label}
         </span>

@@ -172,6 +172,14 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
         items.push({ type: 'divider', id: `divider-${index}`, label: 'Compacted' });
         break;
 
+      case 'interrupted':
+        closeGroup();
+        items.push({ type: 'divider', id: `divider-${index}`, label: 'Interrupted' });
+        break;
+
+      case 'usage':
+        break;
+
       case 'done':
         closeGroup();
         break;

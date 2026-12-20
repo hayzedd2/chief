@@ -7,9 +7,11 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { ToolCallDetails } from '@/components/ToolCallDetails';
+import { PermissionCard } from '@/components/PermissionCard';
 import { summarizeToolCall } from '@/components/toolRenderers';
 import { toolDisplayName } from '@/lib/grouping';
-import type { ToolCall, ToolStatus } from '@/lib/types';
+import type { PermissionDecider, ToolCall, ToolStatus } from '@/lib/types';
+import { cn } from '@/lib/utils';
 
 function StatusIcon({ status }: { status: ToolStatus }) {
   if (status === 'running') {
@@ -40,21 +42,69 @@ function StatusIcon({ status }: { status: ToolStatus }) {
   );
 }
 
-export function ToolCallRow({ call }: { call: ToolCall }) {
+export function ToolCallRow({
+  call,
+  onDecision,
+}: {
+  call: ToolCall;
+  onDecision: PermissionDecider;
+}) {
   const [open, setOpen] = useState(false);
   const displayName = toolDisplayName(call.name);
   const summary = summarizeToolCall(call);
+  const pending = call.permission?.state === 'pending';
+  const allowed = call.permission?.state === 'allowed';
+  const denied = call.permission?.state === 'denied' || call.status === 'denied';
+  const isSimpleRead = call.name === 'read_file' && !pending;
+
+  if (isSimpleRead) {
+    return (
+      <div className="flex w-full items-center gap-2 px-1.5 py-1 text-left text-[13px]">
+        <span className="shrink-0 font-medium text-[#d4d4d4]">{displayName}</span>
+        {summary ? (
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground"
+            title={summary}
+          >
+            {summary}
+          </span>
+        ) : (
+          <span className="min-w-0 flex-1" />
+        )}
+        {call.status === 'error' ? (
+          <span className="shrink-0 text-[11px] font-medium text-destructive">
+            {call.result?.output || 'Error'}
+          </span>
+        ) : call.status === 'running' ? (
+          <LoaderCircle
+            className="size-3 shrink-0 animate-spin text-muted-foreground"
+            aria-label="Running"
+          />
+        ) : null}
+      </div>
+    );
+  }
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen}>
+    <Collapsible
+      open={pending || open}
+      onOpenChange={(next) => {
+        if (!pending) setOpen(next);
+      }}
+    >
       <Tooltip>
         <TooltipTrigger asChild>
-          <CollapsibleTrigger className="group/call flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-sm outline-none transition-colors hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring/50">
+          <CollapsibleTrigger
+            className={cn(
+              'group/call flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left text-[13px] outline-none transition-colors hover:bg-[#1e1e1e] focus-visible:bg-[#1e1e1e]',
+              pending && 'bg-[#1e1e1e]',
+            )}
+          >
             <ChevronRight
-              className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/call:rotate-90"
+              className="size-3 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/call:rotate-90"
               aria-hidden="true"
             />
-            <span className="shrink-0 font-medium text-foreground">{displayName}</span>
+            <span className="shrink-0 font-medium text-[#d4d4d4]">{displayName}</span>
             {summary ? (
               <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground">
                 {summary}
@@ -62,6 +112,15 @@ export function ToolCallRow({ call }: { call: ToolCall }) {
             ) : (
               <span className="min-w-0 flex-1" />
             )}
+            {allowed ? (
+              <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                Allowed
+              </span>
+            ) : denied ? (
+              <span className="shrink-0 text-[11px] font-medium text-destructive">
+                Denied
+              </span>
+            ) : null}
             <StatusIcon status={call.status} />
           </CollapsibleTrigger>
         </TooltipTrigger>
@@ -75,7 +134,11 @@ export function ToolCallRow({ call }: { call: ToolCall }) {
       </Tooltip>
       <CollapsibleContent>
         <div className="mt-1.5 mb-3 ml-5">
-          <ToolCallDetails call={call} />
+          {pending ? (
+            <PermissionCard call={call} onDecision={onDecision} />
+          ) : (
+            <ToolCallDetails call={call} />
+          )}
         </div>
       </CollapsibleContent>
     </Collapsible>

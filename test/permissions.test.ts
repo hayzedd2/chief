@@ -80,4 +80,27 @@ describe('PermissionManager', () => {
     permissions.decide('dup', 'deny');
     await pending;
   });
+
+  it('supports pre-approving, listing, revoking, cancelling, and resetting permissions', async () => {
+    const permissions = new PermissionManager();
+    permissions.allowAlways('write_file');
+    permissions.allowAlways('edit_file');
+    expect(permissions.listAllowed()).toEqual(['edit_file', 'write_file']);
+    expect(permissions.isAllowed('write_file')).toBe(true);
+    expect(permissions.isAllowed('list_dir')).toBe(false);
+
+    expect(permissions.revoke('write_file')).toBe(true);
+    expect(permissions.revoke('write_file')).toBe(false);
+    expect(permissions.isAllowed('write_file')).toBe(false);
+
+    const pending = permissions.request({ id: 'c1', name: 'write_file', preview: 'a' });
+    expect(permissions.getPendingName('c1')).toBe('write_file');
+    permissions.cancelAll();
+    await expect(pending).resolves.toBe('deny');
+    expect(permissions.hasPending('c1')).toBe(false);
+    expect(permissions.getPendingName('c1')).toBeUndefined();
+
+    permissions.reset();
+    expect(permissions.listAllowed()).toEqual([]);
+  });
 });

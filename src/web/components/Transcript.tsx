@@ -1,21 +1,25 @@
+import { CircleAlert } from 'lucide-react';
 import { AssistantMessage } from '@/components/AssistantMessage';
 import { ToolGroup } from '@/components/ToolGroup';
 import { UserMessage } from '@/components/UserMessage';
-import { Alert } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Separator } from '@/components/ui/separator';
-import type { DisplayItem } from '@/lib/types';
+import type { DisplayItem, PermissionDecider } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { Blocks } from "loading-dev";
+
 
 interface TranscriptProps {
   items: DisplayItem[];
   active: boolean;
+  onDecision: PermissionDecider;
 }
 
 function itemSpacing(type: DisplayItem['type']): string {
   return type === 'user' || type === 'divider' ? 'mt-9' : 'mt-5';
 }
 
-export function Transcript({ items, active }: TranscriptProps) {
+export function Transcript({ items, active, onDecision }: TranscriptProps) {
   return (
     <div className="flex flex-col">
       {items.map((item, index) => {
@@ -37,21 +41,29 @@ export function Transcript({ items, active }: TranscriptProps) {
           case 'toolGroup':
             return (
               <div key={item.id} className={wrapperClass}>
-                <ToolGroup group={item} />
+                <ToolGroup group={item} onDecision={onDecision} />
               </div>
             );
           case 'error':
             return (
               <div key={item.id} className={wrapperClass}>
-                <Alert variant="destructive">{item.message}</Alert>
+                <Alert variant="destructive">
+                  <CircleAlert aria-hidden="true" />
+                  <AlertTitle>Error</AlertTitle>
+                  <AlertDescription className="break-words whitespace-pre-wrap">
+                    {item.message}
+                  </AlertDescription>
+                </Alert>
               </div>
             );
           case 'divider':
             return (
-              <div key={item.id} className={cn(wrapperClass, 'flex items-center gap-3')}>
-                <Separator className="flex-1" />
-                <span className="text-xs font-medium text-muted-foreground">{item.label}</span>
-                <Separator className="flex-1" />
+              <div key={item.id} className={cn(wrapperClass, 'flex items-center gap-4')}>
+                <Separator className="h-px flex-1 bg-[#2a2a2a]" />
+                <span className="shrink-0 text-[12px] font-normal text-muted-foreground">
+                  {item.label}
+                </span>
+                <Separator className="h-px flex-1 bg-[#2a2a2a]" />
               </div>
             );
         }
@@ -59,14 +71,11 @@ export function Transcript({ items, active }: TranscriptProps) {
 
       {active ? (
         <div
-          className={cn(
-            'flex items-center gap-2 text-xs text-muted-foreground',
-            items.length > 0 && 'mt-5',
-          )}
+          className={cn('flex items-center gap-1 text-xs', items.length > 0 && 'mt-5')}
           role="status"
         >
-          <span className="size-1.5 animate-pulse rounded-full bg-muted-foreground" aria-hidden="true" />
-          Working...
+          <Blocks className="text-muted-foreground opacity-40" size={16} />
+          <span className="shimmer-text">Working</span>
         </div>
       ) : null}
     </div>

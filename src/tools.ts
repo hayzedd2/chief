@@ -403,3 +403,39 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
 export function defaultWorkspaceRoot(): string {
   return path.resolve(process.cwd(), 'workspace');
 }
+
+/** Recursively list relative file paths inside the workspace sandbox. */
+export async function listWorkspaceFiles(
+  workspaceRoot: string,
+  maxFiles = 200,
+): Promise<string[]> {
+  const rootReal = await ensureRoot(path.resolve(workspaceRoot));
+  const files: string[] = [];
+
+  async function walk(currentDir: string): Promise<void> {
+    if (files.length >= maxFiles) return;
+    let entries;
+    try {
+      entries = await fs.readdir(currentDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (files.length >= maxFiles) return;
+      if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === '.gitkeep') {
+        continue;
+      }
+      const fullPath = path.join(currentDir, entry.name);
+      const rel = path.relative(rootReal, fullPath).split(path.sep).join('/');
+      if (entry.isDirectory()) {
+        await walk(fullPath);
+      } else if (entry.isFile()) {
+        files.push(rel);
+      }
+    }
+  }
+
+  await walk(rootReal);
+  return files;
+}

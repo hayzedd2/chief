@@ -16,9 +16,14 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      '/chat': 'http://localhost:8787',
-      '/approve': 'http://localhost:8787',
-      '/config': 'http://localhost:8787',
+      '/chat': 'http://127.0.0.1:8787',
+      '/approve': 'http://127.0.0.1:8787',
+      '/config': 'http://127.0.0.1:8787',
+      '/files': 'http://127.0.0.1:8787',
+      '/file': 'http://127.0.0.1:8787',
+      '/stop': 'http://127.0.0.1:8787',
+      '/reset': 'http://127.0.0.1:8787',
+      '/permissions': 'http://127.0.0.1:8787',
     },
   },
 });

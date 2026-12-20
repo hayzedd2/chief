@@ -25,7 +25,7 @@ export function ToolCallDetails({ call }: { call: ToolCall }) {
           Input
         </h4>
         <ToolDetailBlock long={isLongText(inputText, 700, 14)}>
-          <pre className="scrollbar-subtle overflow-x-auto rounded-lg border border-border/70 bg-card/40 p-3 font-mono text-xs leading-relaxed whitespace-pre">
+          <pre className="scrollbar-subtle overflow-x-auto rounded-md border border-border bg-[#171717] p-3 font-mono text-xs leading-relaxed whitespace-pre">
             {inputText}
           </pre>
         </ToolDetailBlock>
@@ -37,7 +37,7 @@ export function ToolCallDetails({ call }: { call: ToolCall }) {
         </h4>
 
         {result === null ? (
-          <p className="flex items-center gap-2 rounded-lg border border-dashed border-border/70 px-3 py-2 text-xs text-muted-foreground">
+          <p className="flex items-center gap-2 rounded-md border border-dashed border-border px-3 py-2 text-xs text-muted-foreground">
             <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
             Waiting for result...
           </p>

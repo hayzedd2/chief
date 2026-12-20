@@ -26,9 +26,29 @@ export class PermissionManager {
     return this.alwaysAllowed.has(toolName);
   }
 
+  /** Return all currently always-allowed tool names. */
+  listAllowed(): string[] {
+    return [...this.alwaysAllowed].sort();
+  }
+
+  /** Pre-approve a tool name without prompting (e.g. loaded from saved preferences). */
+  allowAlways(toolName: string): void {
+    this.alwaysAllowed.add(toolName);
+  }
+
+  /** Revoke an always-allowed tool name. Returns true if it was previously allowed. */
+  revoke(toolName: string): boolean {
+    return this.alwaysAllowed.delete(toolName);
+  }
+
   /** True while a permission request is waiting for a decision. */
   hasPending(id: string): boolean {
     return this.pending.has(id);
+  }
+
+  /** Tool name for a pending permission request, if any. */
+  getPendingName(id: string): string | undefined {
+    return this.pending.get(id)?.name;
   }
 
   /** Register a request and return a promise that resolves when decided. */
@@ -57,5 +77,19 @@ export class PermissionManager {
     }
     request.resolve(decision);
     return true;
+  }
+
+  /** Deny and clear all pending permission requests. */
+  cancelAll(): void {
+    for (const [, request] of this.pending) {
+      request.resolve('deny');
+    }
+    this.pending.clear();
+  }
+
+  /** Clear all session-scoped "allow_always" approvals and pending requests. */
+  reset(): void {
+    this.cancelAll();
+    this.alwaysAllowed.clear();
   }
 }

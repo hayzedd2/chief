@@ -31,6 +31,21 @@ export interface ChatClient {
   chat(request: ChatRequest & { stream?: false }): Promise<ChatResponse>;
 }
 
+export interface UsageInfo {
+  promptTokens: number;
+  evalTokens: number;
+  totalTokens: number;
+}
+
+export interface RunOptions {
+  signal?: AbortSignal;
+  history?: Message[];
+  model?: string;
+  think?: boolean;
+  onUsage?: (usage: UsageInfo) => void;
+  onThinking?: (thinking: string) => void;
+}
+
 export interface AgentOptions {
   model?: string;
   workspaceRoot?: string;
@@ -121,26 +136,37 @@ export class Agent {
     await fs.appendFile(this.sessionLogPath, `${JSON.stringify(entry)}\n`, 'utf8');
   }
 
-  async *run(prompt: string): AsyncGenerator<AgentEvent, void, void> {
+  async *run(prompt: string, runOptions: RunOptions = {}): AsyncGenerator<AgentEvent, void, void> {
     yield { type: 'user_message', text: prompt };
 
-    const messages: Message[] = [
+    const model = runOptions.model?.trim() || this.model;
+    const think = runOptions.think ?? this.think;
+    const signal = runOptions.signal;
+    const messages: Message[] = runOptions.history ?? [
       { role: 'system', content: SYSTEM_PROMPT },
-      { role: 'user', content: prompt },
     ];
+    if (messages.length === 0 || messages[0]?.role !== 'system') {
+      messages.unshift({ role: 'system', content: SYSTEM_PROMPT });
+    }
+    messages.push({ role: 'user', content: prompt });
 
     let lastSignature: string | null = null;
     let repeatCount = 0;
 
     try {
       for (let iteration = 0; iteration < this.maxIterations; iteration += 1) {
+        if (signal?.aborted) {
+          yield { type: 'done' };
+          return;
+        }
+
         let response: ChatResponse;
         try {
           response = await this.client.chat({
-            model: this.model,
+            model,
             messages,
             tools: this.tools.toOllamaTools(),
-            think: this.think,
+            think,
             stream: false,
             options: {
               num_ctx: NUM_CTX,
@@ -148,6 +174,10 @@ export class Agent {
             },
           });
         } catch (error) {
+          if (signal?.aborted) {
+            yield { type: 'done' };
+            return;
+          }
           yield { type: 'error', message: `Ollama request failed: ${errorMessage(error)}` };
           yield { type: 'done' };
           return;
@@ -155,12 +185,38 @@ export class Agent {
 
         await this.logModelResponse(iteration, response);
 
+        if (runOptions.onUsage) {
+          const promptTokens = typeof response.prompt_eval_count === 'number' ? response.prompt_eval_count : 0;
+          const evalTokens = typeof response.eval_count === 'number' ? response.eval_count : 0;
+          runOptions.onUsage({
+            promptTokens,
+            evalTokens,
+            totalTokens: promptTokens + evalTokens,
+          });
+        }
+
+        if (signal?.aborted) {
+          yield { type: 'done' };
+          return;
+        }
+
         const message = response.message ?? ({ role: 'assistant', content: '' } as Message);
         const content = typeof message.content === 'string' ? message.content : '';
         const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
 
+        if (runOptions.onThinking && typeof message.thinking === 'string' && message.thinking.trim() !== '') {
+          runOptions.onThinking(message.thinking);
+        }
+
         if (toolCalls.length === 0) {
           if (content.trim() !== '') {
+            messages.push({
+              role: 'assistant',
+              content,
+              ...(typeof message.thinking === 'string' && message.thinking !== ''
+                ? { thinking: message.thinking }
+                : {}),
+            });
             yield { type: 'assistant_text', text: content };
           }
           yield { type: 'done' };
@@ -178,6 +234,11 @@ export class Agent {
         });
 
         for (const rawCall of toolCalls) {
+          if (signal?.aborted) {
+            yield { type: 'done' };
+            return;
+          }
+
           const fn = (rawCall as Partial<ToolCall> | undefined)?.function;
           const name = typeof fn?.name === 'string' ? fn.name : '';
           const args: unknown = fn?.arguments;
@@ -217,7 +278,12 @@ export class Agent {
               const decisionPromise = this.permissions.request({ id, name: tool.name, preview });
               yield { type: 'permission_request', id, name: tool.name, preview };
               const decision = await decisionPromise;
-              allowed = decision !== 'deny';
+              allowed = !signal?.aborted && decision !== 'deny';
+            }
+
+            if (signal?.aborted) {
+              yield { type: 'done' };
+              return;
             }
 
             outcome = allowed
@@ -240,6 +306,10 @@ export class Agent {
       };
       yield { type: 'done' };
     } catch (error) {
+      if (signal?.aborted) {
+        yield { type: 'done' };
+        return;
+      }
       yield { type: 'error', message: `Agent error: ${errorMessage(error)}` };
       yield { type: 'done' };
     }
