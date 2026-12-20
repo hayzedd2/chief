@@ -1,4 +1,4 @@
-import { ArrowDown, ChevronDown, CircleAlert, Folder, FolderOpen } from 'lucide-react';
+import { ArrowDown, ChevronDown, CircleAlert } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Composer } from '@/components/Composer';
 import { ProjectDrawer } from '@/components/ProjectDrawer';
@@ -7,20 +7,12 @@ import { SessionHeader } from '@/components/SessionHeader';
 import { SessionSidebar } from '@/components/SessionSidebar';
 import { SidebarRevealTrigger } from '@/components/SidebarRevealTrigger';
 import { Transcript } from '@/components/Transcript';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useChat } from '@/hooks/useChat';
 import { groupEvents } from '@/lib/grouping';
-import { loadRecentProjects, projectNameFromPath, rememberRecentProject } from '@/lib/project';
+import { loadRecentProjects, rememberRecentProject } from '@/lib/project';
 
 function deriveSessionTitle(items: ReturnType<typeof groupEvents>): string {
   const firstUser = items.find((item) => item.type === 'user');
@@ -130,9 +122,16 @@ export default function App() {
 
   const projectBadge = (chat.projectName || 'project').charAt(0).toUpperCase();
   const projectLocked = Boolean(chat.currentSessionId);
-  const otherRecentProjects = recentProjects
-    .filter((root) => root !== chat.projectRoot)
-    .slice(0, 6);
+  const projectOptions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const root of [chat.projectRoot, ...recentProjects]) {
+      if (!root || seen.has(root)) continue;
+      seen.add(root);
+      list.push(root);
+    }
+    return list;
+  }, [chat.projectRoot, recentProjects]);
 
   return (
     <TooltipProvider delayDuration={250}>
@@ -204,61 +203,24 @@ export default function App() {
                             <span>{chat.projectName || 'project'}</span>
                           </button>
                         ) : (
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <button
-                                type="button"
-                                disabled={chat.active}
-                                title={chat.active ? 'Stop the current run to switch projects.' : 'Choose project folder'}
-                                className="inline-flex items-center gap-2 rounded-md text-[13px] text-[#c7c7c7] transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
-                              >
-                                <span className="inline-flex size-5 items-center justify-center rounded-sm border border-[#3a3a3a] bg-[#2a2a2a] text-[11px] font-semibold text-[#d4d4d4]">
-                                  {projectBadge}
-                                </span>
-                                <span>{chat.projectName || 'project'}</span>
-                                <ChevronDown className="size-3.5 text-[#7a7a7a]" aria-hidden="true" />
-                              </button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="start" sideOffset={6} className="w-72">
-                              <DropdownMenuLabel className="text-[11px] text-muted-foreground">
-                                Project
-                              </DropdownMenuLabel>
-                              <DropdownMenuItem
-                                disabled={chat.active}
-                                onSelect={() => setProjectPickerOpen(true)}
-                                className="gap-2 px-2.5 py-1.5 text-xs"
-                              >
-                                <FolderOpen className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                                Open folder...
-                              </DropdownMenuItem>
-                              {otherRecentProjects.length > 0 ? (
-                                <>
-                                  <DropdownMenuSeparator />
-                                  <DropdownMenuLabel className="text-[11px] text-muted-foreground">
-                                    Recent projects
-                                  </DropdownMenuLabel>
-                                  {otherRecentProjects.map((root) => (
-                                    <DropdownMenuItem
-                                      key={root}
-                                      disabled={chat.active}
-                                      onSelect={() => void chat.switchProject(root)}
-                                      className="gap-2 px-2.5 py-1.5 text-xs"
-                                    >
-                                      <Folder className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                                      <span className="flex min-w-0 flex-col">
-                                        <span className="truncate text-[#d4d4d4]">
-                                          {projectNameFromPath(root) || root}
-                                        </span>
-                                        <span className="truncate font-mono text-[10px] text-muted-foreground">
-                                          {root}
-                                        </span>
-                                      </span>
-                                    </DropdownMenuItem>
-                                  ))}
-                                </>
-                              ) : null}
-                            </DropdownMenuContent>
-                          </DropdownMenu>
+                          <button
+                            type="button"
+                            onClick={() => setProjectPickerOpen(true)}
+                            disabled={chat.active}
+                            title={
+                              chat.active
+                                ? 'Stop the current run to switch projects.'
+                                : 'Choose project'
+                            }
+                            aria-haspopup="dialog"
+                            className="inline-flex items-center gap-2 rounded-md text-[13px] text-[#c7c7c7] transition-colors hover:text-white disabled:cursor-not-allowed disabled:opacity-60"
+                          >
+                            <span className="inline-flex size-5 items-center justify-center rounded-sm border border-[#3a3a3a] bg-[#2a2a2a] text-[11px] font-semibold text-[#d4d4d4]">
+                              {projectBadge}
+                            </span>
+                            <span>{chat.projectName || 'project'}</span>
+                            <ChevronDown className="size-3.5 text-[#7a7a7a]" aria-hidden="true" />
+                          </button>
                         )}
 
                         {chat.projectRoot ? (
@@ -357,8 +319,10 @@ export default function App() {
         <ProjectPickerDialog
           open={projectPickerOpen}
           currentRoot={chat.projectRoot}
+          projects={projectOptions}
           onOpenChange={setProjectPickerOpen}
           onSelect={chat.switchProject}
+          onAddProject={chat.pickProject}
         />
       </SidebarProvider>
     </TooltipProvider>

@@ -12,14 +12,9 @@ export interface ServerConfig {
   tokens: number;
 }
 
-export interface DirectoryListing {
-  path: string;
-  parent: string | null;
-  directories: Array<{ name: string; path: string }>;
-}
-
 export interface SwitchProjectResult {
   ok: boolean;
+  canceled?: boolean;
   error?: string;
   projectRoot?: string;
 }
@@ -55,6 +50,7 @@ export interface ChatController {
   refreshFiles(): Promise<string[]>;
   refreshSessions(): Promise<void>;
   switchProject(path: string): Promise<SwitchProjectResult>;
+  pickProject(): Promise<SwitchProjectResult>;
   send(text: string, attachments?: string[]): Promise<boolean>;
   stop(): Promise<void>;
   newChat(): void;

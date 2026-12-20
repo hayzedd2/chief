@@ -6,6 +6,7 @@ import type { ChatRequest, ChatResponse, ToolCall } from 'ollama';
 import type { ChatClient, ChatStream } from '../src/agent.js';
 import { openDatabase } from '../src/db.js';
 import { INTERRUPTED_TOOL_OUTPUT, type UiEvent } from '../src/events.js';
+import type { NativeFolderPickResult } from '../src/project.js';
 import { createChiefServer, deriveSessionTitle } from '../src/server.js';
 
 interface ScriptToolCall {
@@ -151,11 +152,15 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 async function startServer(
   script: ScriptItem[],
   options: ScriptedClientOptions = {},
-  serverOptions: { useSavedProject?: boolean } = {},
+  serverOptions: {
+    useSavedProject?: boolean;
+    pickFolder?: () => Promise<NativeFolderPickResult>;
+  } = {},
 ): Promise<TestServer> {
   const client = new ScriptedClient(script, options);
   const server = createChiefServer({
     ...(serverOptions.useSavedProject ? {} : { projectRoot: workspace }),
+    ...(serverOptions.pickFolder ? { pickFolder: serverOptions.pickFolder } : {}),
     uiDir: path.join(root, 'ui'),
     dbPath,
     client,
@@ -471,7 +476,6 @@ describe('session API', () => {
   it('switches projects for new chats and keeps each existing session locked to its own folder', async () => {
     const otherRoot = path.join(await realpath(root), 'other-project');
     const realWorkspace = await realpath(workspace);
-    const realRoot = path.dirname(realWorkspace);
     await mkdir(otherRoot, { recursive: true });
     await writeFile(path.join(otherRoot, 'other.ts'), "console.log('other');\n");
 
@@ -484,13 +488,6 @@ describe('session API', () => {
     expect(initialConfig.projectRoot).toBe(realWorkspace);
     expect(initialConfig.projectName).toBe('workspace');
     expect((await json(await fetch(`${baseUrl}/files`))).files).toContain('hello.ts');
-
-    const directories = await json(await fetch(`${baseUrl}/directories?path=${encodeURIComponent(realRoot)}`));
-    expect(directories.path).toBe(realRoot);
-    expect(directories.parent).toBe(path.dirname(realRoot));
-    expect(directories.directories.map((entry: { name: string }) => entry.name)).toEqual(
-      expect.arrayContaining(['other-project', 'workspace']),
-    );
 
     const workspaceSession = await createSession(baseUrl);
     expect((await json(await fetch(`${baseUrl}/sessions/${workspaceSession.id}`))).project_root).toBe(
@@ -560,6 +557,56 @@ describe('session API', () => {
       body: JSON.stringify({}),
     });
     expect(missingPath.status).toBe(400);
+  });
+
+  it('adds a project from the native folder picker endpoint', async () => {
+    const pickedRoot = path.join(await realpath(root), 'picked-project');
+    await mkdir(pickedRoot, { recursive: true });
+    let pickerCalls = 0;
+    const { baseUrl } = await startServer([], {}, {
+      pickFolder: async () => {
+        pickerCalls += 1;
+        return { canceled: false, path: pickedRoot };
+      },
+    });
+
+    const response = await fetch(`${baseUrl}/project/pick`, { method: 'POST' });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      canceled: false,
+      projectRoot: pickedRoot,
+      projectName: 'picked-project',
+    });
+    expect(pickerCalls).toBe(1);
+    expect((await json(await fetch(`${baseUrl}/config`))).projectRoot).toBe(pickedRoot);
+    expect((await json(await fetch(`${baseUrl}/files`))).files).toEqual([]);
+
+    const session = await createSession(baseUrl);
+    expect((await json(await fetch(`${baseUrl}/sessions/${session.id}`))).project_root).toBe(
+      pickedRoot,
+    );
+  });
+
+  it('keeps the current project when the native picker is canceled and reports picker failures', async () => {
+    let mode: 'cancel' | 'fail' = 'cancel';
+    const { baseUrl } = await startServer([], {}, {
+      pickFolder: async () => {
+        if (mode === 'cancel') return { canceled: true };
+        throw new Error('picker unavailable');
+      },
+    });
+    const before = await json(await fetch(`${baseUrl}/project`));
+
+    const canceled = await fetch(`${baseUrl}/project/pick`, { method: 'POST' });
+    expect(canceled.status).toBe(200);
+    expect(await canceled.json()).toEqual({ canceled: true });
+    expect(await json(await fetch(`${baseUrl}/project`))).toEqual(before);
+
+    mode = 'fail';
+    const failed = await fetch(`${baseUrl}/project/pick`, { method: 'POST' });
+    expect(failed.status).toBe(500);
+    expect((await json(failed)).error).toContain('picker unavailable');
+    expect(await json(await fetch(`${baseUrl}/project`))).toEqual(before);
   });
 
   it('remembers the last selected project across server restarts', async () => {

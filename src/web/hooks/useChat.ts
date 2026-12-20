@@ -530,6 +530,51 @@ export function useChat(): ChatController {
     [refreshFiles],
   );
 
+  const pickProject = useCallback(async (): Promise<SwitchProjectResult> => {
+    if (activeRef.current) {
+      return { ok: false, error: 'Stop the current run before switching projects.' };
+    }
+    if (currentSessionIdRef.current) {
+      return {
+        ok: false,
+        error: 'This chat is locked to its project. Start a new chat to switch.',
+      };
+    }
+    try {
+      const response = await fetch('/project/pick', { method: 'POST' });
+      const data = (await response.json().catch(() => null)) as unknown;
+      if (!response.ok) {
+        const message =
+          isRecord(data) && typeof data.error === 'string'
+            ? data.error
+            : `Could not add project (${response.status})`;
+        setServerError(message);
+        return { ok: false, error: message };
+      }
+      if (isRecord(data) && data.canceled === true) {
+        return { ok: false, canceled: true };
+      }
+      if (!isRecord(data) || typeof data.projectRoot !== 'string') {
+        const message = 'Server returned an invalid project.';
+        setServerError(message);
+        return { ok: false, error: message };
+      }
+      setProjectRoot(data.projectRoot);
+      setProjectName(
+        typeof data.projectName === 'string' && data.projectName
+          ? data.projectName
+          : projectNameFromPath(data.projectRoot) || 'project',
+      );
+      setServerError(null);
+      await refreshFiles();
+      return { ok: true, projectRoot: data.projectRoot };
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : 'Could not add project.';
+      setServerError(message);
+      return { ok: false, error: message };
+    }
+  }, [refreshFiles]);
+
   const decide = useCallback<PermissionDecider>(async (id, decision) => {
     const response = await fetch('/approve', {
       method: 'POST',
@@ -561,6 +606,7 @@ export function useChat(): ChatController {
     refreshFiles,
     refreshSessions,
     switchProject,
+    pickProject,
     send,
     stop,
     newChat,

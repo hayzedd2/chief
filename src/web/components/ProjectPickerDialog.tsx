@@ -1,205 +1,232 @@
-import { ArrowUp, CornerDownRight, Folder, FolderOpen, LoaderCircle } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
-import { Button } from '@/components/ui/button';
+import { ChevronRight, LoaderCircle, Plus, Search } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Dialog,
   DialogContent,
   DialogDescription,
-  DialogFooter,
-  DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { Input } from '@/components/ui/input';
-import type { DirectoryListing, SwitchProjectResult } from '@/lib/chat';
+import type { SwitchProjectResult } from '@/lib/chat';
+import { projectNameFromPath } from '@/lib/project';
+import { cn } from '@/lib/utils';
 
 interface ProjectPickerDialogProps {
   open: boolean;
   currentRoot: string;
+  projects: string[];
   onOpenChange: (open: boolean) => void;
   onSelect: (path: string) => Promise<SwitchProjectResult>;
+  onAddProject: () => Promise<SwitchProjectResult>;
 }
 
 export function ProjectPickerDialog({
   open,
   currentRoot,
+  projects,
   onOpenChange,
   onSelect,
+  onAddProject,
 }: ProjectPickerDialogProps) {
-  const [pathValue, setPathValue] = useState('');
-  const [listing, setListing] = useState<DirectoryListing | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [query, setQuery] = useState('');
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  const browse = useCallback(async (target?: string) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const query = target?.trim() ? `?path=${encodeURIComponent(target.trim())}` : '';
-      const response = await fetch(`/directories${query}`);
-      const data = (await response.json().catch(() => null)) as
-        | (DirectoryListing & { error?: string })
-        | null;
-      if (!response.ok || !data || typeof data.path !== 'string') {
-        throw new Error(data?.error || 'Could not open that folder.');
-      }
-      setListing({
-        path: data.path,
-        parent: typeof data.parent === 'string' ? data.parent : null,
-        directories: Array.isArray(data.directories) ? data.directories : [],
-      });
-      setPathValue(data.path);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Could not open that folder.');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
 
   useEffect(() => {
     if (!open) return;
+    setQuery('');
+    setSelectedIndex(0);
+    setBusy(false);
     setError(null);
-    setPathValue(currentRoot);
-    void browse(currentRoot || undefined);
-  }, [browse, currentRoot, open]);
+  }, [open]);
 
-  async function submit() {
-    const target = pathValue.trim();
-    if (!target || submitting) return;
-    setSubmitting(true);
+  const filteredProjects = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return projects;
+    return projects.filter((root) => {
+      const name = projectNameFromPath(root) || root;
+      return (
+        name.toLowerCase().includes(needle) ||
+        root.toLowerCase().includes(needle)
+      );
+    });
+  }, [projects, query]);
+
+  const activeIndex = Math.min(
+    selectedIndex,
+    Math.max(filteredProjects.length - 1, 0),
+  );
+
+  const chooseProject = useCallback(
+    async (root: string) => {
+      if (busy) return;
+      setBusy(true);
+      setError(null);
+      const result = await onSelect(root);
+      setBusy(false);
+      if (result.canceled) return;
+      if (!result.ok) {
+        setError(result.error || 'Could not switch project.');
+        return;
+      }
+      onOpenChange(false);
+    },
+    [busy, onOpenChange, onSelect],
+  );
+
+  const addProject = useCallback(async () => {
+    if (busy) return;
+    setBusy(true);
     setError(null);
-    const result = await onSelect(target);
-    setSubmitting(false);
+    const result = await onAddProject();
+    setBusy(false);
+    if (result.canceled) return;
     if (!result.ok) {
-      setError(result.error || 'Could not use that folder.');
+      setError(result.error || 'Could not add project.');
       return;
     }
     onOpenChange(false);
-  }
+  }, [busy, onAddProject, onOpenChange]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-xl">
-        <DialogHeader>
-          <DialogTitle>Open project folder</DialogTitle>
-          <DialogDescription>
-            Choose the folder Chief should work in. Each new chat keeps the folder it starts
-            with.
-          </DialogDescription>
-        </DialogHeader>
-
-        <form
-          className="flex items-center gap-2"
-          onSubmit={(event) => {
+      <DialogContent
+        showCloseButton={false}
+        className="top-[9vh] max-h-[82vh] w-[calc(100%-2rem)] max-w-[700px] translate-y-0 gap-0 overflow-hidden rounded-xl border border-[#2a2a2a] bg-[#101010] p-0 text-[#e4e4e4] shadow-2xl"
+        onKeyDown={(event) => {
+          if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'o') {
             event.preventDefault();
-            void browse(pathValue);
-          }}
-        >
-          <Input
-            value={pathValue}
-            onChange={(event) => setPathValue(event.target.value)}
-            placeholder="/path/to/project"
-            aria-label="Project folder path"
+            void addProject();
+          }
+        }}
+      >
+        <DialogTitle className="sr-only">Select project</DialogTitle>
+        <DialogDescription className="sr-only">
+          Search recent projects or add a project folder.
+        </DialogDescription>
+
+        <div className="flex shrink-0 items-center gap-3 border-b border-[#242424] px-4 py-3.5">
+          <Search className="size-4 shrink-0 text-[#7f7f7f]" aria-hidden="true" />
+          <input
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setSelectedIndex(0);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                setSelectedIndex(() =>
+                  filteredProjects.length === 0
+                    ? 0
+                    : (activeIndex + 1) % filteredProjects.length,
+                );
+              } else if (event.key === 'ArrowUp') {
+                event.preventDefault();
+                setSelectedIndex(() =>
+                  filteredProjects.length === 0
+                    ? 0
+                    : (activeIndex - 1 + filteredProjects.length) %
+                      filteredProjects.length,
+                );
+              } else if (event.key === 'Enter') {
+                const chosen = filteredProjects[activeIndex];
+                if (chosen) {
+                  event.preventDefault();
+                  void chooseProject(chosen);
+                }
+              }
+            }}
+            placeholder="Search projects"
+            aria-label="Search projects"
+            autoFocus
             autoComplete="off"
             spellCheck={false}
-            className="h-9 border-[#383838] bg-[#141414] font-mono text-xs text-[#e4e4e4] placeholder:text-[#666666]"
+            className="min-w-0 flex-1 bg-transparent text-[14px] text-[#ededed] placeholder:text-[#8a8a8a] focus:outline-none"
           />
-          <Button
-            type="submit"
-            variant="outline"
-            size="sm"
-            disabled={loading || !pathValue.trim()}
-            className="h-9 shrink-0 border-[#3a3a3a] bg-[#252525] text-xs text-[#dcdcdc] hover:bg-[#2f2f2f] hover:text-white"
-          >
-            Go
-          </Button>
-        </form>
-
-        <div className="flex h-64 min-h-0 flex-col overflow-hidden rounded-lg border border-[#2e2e2e] bg-[#141414]">
-          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[#282828] px-2.5 py-1.5">
-            <span
-              className="min-w-0 truncate font-mono text-[11px] text-[#8a8a8a]"
-              title={listing?.path ?? pathValue}
-            >
-              {listing?.path ?? pathValue}
-            </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="xs"
-              disabled={!listing?.parent || loading}
-              onClick={() => {
-                if (listing?.parent) void browse(listing.parent);
-              }}
-              className="shrink-0 gap-1 text-[11px] text-[#bdbdbd] hover:bg-[#242424] hover:text-white"
-            >
-              <ArrowUp className="size-3.5" aria-hidden="true" />
-              Up
-            </Button>
-          </div>
-
-          <div className="min-h-0 flex-1 overflow-y-auto p-1.5 scrollbar-subtle">
-            {loading ? (
-              <div className="flex items-center gap-2 px-2 py-3 text-xs text-[#8a8a8a]">
-                <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
-                Loading folders...
-              </div>
-            ) : listing && listing.directories.length > 0 ? (
-              listing.directories.map((directory) => (
-                <button
-                  key={directory.path}
-                  type="button"
-                  onClick={() => void browse(directory.path)}
-                  title={directory.path}
-                  className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] text-[#cfcfcf] transition-colors hover:bg-[#242424] hover:text-white"
-                >
-                  <Folder className="size-3.5 shrink-0 text-[#8a8a8a]" aria-hidden="true" />
-                  <span className="min-w-0 truncate">{directory.name}</span>
-                </button>
-              ))
-            ) : (
-              <p className="px-2 py-3 text-xs text-[#7a7a7a]">
-                No subfolders here. You can still use this folder.
-              </p>
-            )}
-          </div>
         </div>
 
-        {error ? (
-          <p
-            role="alert"
-            className="rounded-md border border-[#4a2b2b] bg-[#1e1616] px-3 py-2 text-xs text-[#e59393]"
-          >
-            {error}
-          </p>
-        ) : null}
+        <div className="min-h-[180px] min-w-0 flex-1 overflow-y-auto p-2 scrollbar-subtle">
+          {filteredProjects.length === 0 ? (
+            <div className="flex h-full min-h-[164px] items-center justify-center px-4 text-center text-xs text-[#7f7f7f]">
+              No projects match “{query.trim()}”.
+            </div>
+          ) : (
+            <div role="listbox" aria-label="Projects" className="flex flex-col gap-0.5">
+              {filteredProjects.map((root, index) => {
+                const name = projectNameFromPath(root) || root;
+                const isSelected = index === activeIndex;
+                const isCurrent = root === currentRoot;
+                return (
+                  <button
+                    key={root}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
+                    aria-current={isCurrent ? 'true' : undefined}
+                    disabled={busy}
+                    title={root}
+                    onMouseEnter={() => setSelectedIndex(index)}
+                    onClick={() => void chooseProject(root)}
+                    className={cn(
+                      'group flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left transition-colors disabled:cursor-default disabled:opacity-60',
+                      isSelected ? 'bg-[#1c1c1c]' : 'hover:bg-[#181818]',
+                    )}
+                  >
+                    <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-md bg-[#2b2b2b] text-[11px] font-semibold text-[#e6e6e6]">
+                      {name.charAt(0).toUpperCase()}
+                    </span>
+                    <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                      <span className="max-w-[45%] shrink-0 truncate text-[14px] font-medium text-[#f0f0f0]">
+                        {name}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[13px] text-[#7d7d7d]">
+                        {root}
+                      </span>
+                    </span>
+                    {isCurrent ? <span className="sr-only">Current project</span> : null}
+                    <ChevronRight
+                      className="size-4 shrink-0 text-[#555555] transition-colors group-hover:text-[#8a8a8a]"
+                      aria-hidden="true"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
 
-        <DialogFooter className="gap-2">
-          <Button
+        <div className="shrink-0 border-t border-[#242424] p-2">
+          {error ? (
+            <p
+              role="alert"
+              className="mx-1 mb-2 rounded-md border border-[#4a2b2b] bg-[#1e1616] px-3 py-2 text-xs text-[#e59393]"
+            >
+              {error}
+            </p>
+          ) : null}
+          <button
             type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => onOpenChange(false)}
-            className="text-xs text-[#bdbdbd] hover:bg-[#242424] hover:text-white"
+            disabled={busy}
+            onClick={() => void addProject()}
+            className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-[14px] text-[#ededed] transition-colors hover:bg-[#1c1c1c] disabled:cursor-default disabled:opacity-60"
           >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            disabled={!pathValue.trim() || submitting}
-            onClick={() => void submit()}
-            className="gap-1.5 text-xs"
-          >
-            {submitting ? (
-              <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+            {busy ? (
+              <LoaderCircle className="size-4 shrink-0 animate-spin text-[#9a9a9a]" aria-hidden="true" />
             ) : (
-              <FolderOpen className="size-3.5" aria-hidden="true" />
+              <Plus className="size-4 shrink-0 text-[#9a9a9a]" aria-hidden="true" />
             )}
-            Use this folder
-            <CornerDownRight className="size-3 opacity-60" aria-hidden="true" />
-          </Button>
-        </DialogFooter>
+            <span className="flex-1">{busy ? 'Opening...' : 'Add project'}</span>
+            <span className="flex shrink-0 items-center gap-1 text-[11px] text-[#8a8a8a]" aria-hidden="true">
+              <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-[#2f2f2f] bg-[#1a1a1a] px-1 font-sans">
+                ⌘
+              </kbd>
+              <kbd className="inline-flex h-5 min-w-5 items-center justify-center rounded border border-[#2f2f2f] bg-[#1a1a1a] px-1 font-sans">
+                O
+              </kbd>
+            </span>
+          </button>
+        </div>
       </DialogContent>
     </Dialog>
   );

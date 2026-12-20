@@ -49,7 +49,7 @@ npm run dev:server   # backend on http://127.0.0.1:8787
 npm run dev:ui       # Vite UI on http://127.0.0.1:5173
 ```
 
-Each chat is locked to the project folder it was created in. In a new chat, use the project selector below the composer to open another folder from the in-app folder browser or by typing a path. Recent projects are kept in the browser.
+Each chat is locked to the project folder it was created in. In a new chat, click the project selector below the composer to open the project modal, search and choose a recent project, or choose Add project to open the native macOS folder picker. Recent projects are kept in the browser.
 
 Inside an interactive session, use `/exit` or `/quit` to leave.
 

@@ -1,18 +1,18 @@
+import { execFile } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as fsSync from 'node:fs';
 import { homedir } from 'node:os';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 
 export interface ProjectInfo {
   root: string;
   name: string;
 }
 
-export interface DirectoryListing {
-  path: string;
-  parent: string | null;
-  directories: Array<{ name: string; path: string }>;
-}
+export type NativeFolderPickResult =
+  | { canceled: true }
+  | { canceled: false; path: string };
 
 export const PROJECT_IGNORED_DIRS = new Set([
   'node_modules',
@@ -109,36 +109,35 @@ export async function validateProjectRoot(input: string): Promise<ProjectInfo> {
   return { root, name: path.basename(root) || root };
 }
 
-/** List subdirectories for the in-app folder picker. */
-export async function listProjectDirectories(input?: string): Promise<DirectoryListing> {
-  const target = input?.trim() ? input.trim() : homedir();
-  const resolved = path.resolve(expandHome(target));
-  let stat;
-  try {
-    stat = await fs.stat(resolved);
-  } catch {
-    throw new Error(`Folder not found: ${target}`);
-  }
-  if (!stat.isDirectory()) throw new Error(`Not a folder: ${target}`);
-  const root = await fs.realpath(resolved);
+const execFileAsync = promisify(execFile);
 
-  let entries;
+function isPickerCancellation(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const record = error as { stderr?: unknown; stdout?: unknown; message?: unknown };
+  const text = [record.stderr, record.stdout, record.message]
+    .filter((value): value is string => typeof value === 'string')
+    .join('\n');
+  return /user canceled|\(-128\)/i.test(text);
+}
+
+/** Open the native macOS folder chooser and return the selected folder. */
+export async function pickNativeFolder(): Promise<NativeFolderPickResult> {
+  if (process.platform !== 'darwin') {
+    throw new Error('The native folder picker is only available on macOS.');
+  }
   try {
-    entries = await fs.readdir(root, { withFileTypes: true });
+    const { stdout } = await execFileAsync('osascript', [
+      '-e',
+      'POSIX path of (choose folder with prompt "Choose a project folder for Chief")',
+    ]);
+    const selected = String(stdout).trim();
+    if (!selected) return { canceled: true };
+    return { canceled: false, path: path.resolve(selected) };
   } catch (error) {
-    throw new Error(`Cannot list "${root}": ${errorMessage(error)}`);
+    if (isPickerCancellation(error)) return { canceled: true };
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Could not open the macOS folder picker: ${message}`);
   }
-  const directories = entries
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
-    .map((entry) => ({ name: entry.name, path: path.join(root, entry.name) }))
-    .sort((a, b) => a.name.localeCompare(b.name));
-
-  const parentPath = path.dirname(root);
-  return {
-    path: root,
-    parent: parentPath === root ? null : parentPath,
-    directories,
-  };
 }
 
 /** Recursively list relative file paths inside a project, skipping heavy folders. */

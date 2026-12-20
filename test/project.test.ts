@@ -6,7 +6,6 @@ import {
   buildProjectContext,
   defaultProjectRoot,
   expandHome,
-  listProjectDirectories,
   listProjectFiles,
   validateProjectRoot,
   validateProjectRootSync,
@@ -55,15 +54,6 @@ describe('project folders', () => {
     await expect(validateProjectRoot(path.join(root, 'missing'))).rejects.toThrow(/not found/i);
     await expect(validateProjectRoot(path.join(project, 'README.md'))).rejects.toThrow(/not a folder/i);
     expect(() => validateProjectRootSync(path.join(root, 'missing'))).toThrow(/not found/i);
-  });
-
-  it('lists subdirectories for the folder browser', async () => {
-    const listing = await listProjectDirectories(project);
-    expect(listing.path).toBe(project);
-    expect(listing.parent).toBe(root);
-    expect(listing.directories.map((entry) => entry.name)).toEqual(['node_modules', 'src']);
-    expect(listing.directories).toContainEqual({ name: 'src', path: path.join(project, 'src') });
-    await expect(listProjectDirectories(path.join(project, 'README.md'))).rejects.toThrow(/not a folder/i);
   });
 
   it('lists project files while skipping heavy and hidden infrastructure folders', async () => {

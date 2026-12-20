@@ -9,10 +9,11 @@ import type { PermissionDecision } from './events.js';
 import { PermissionManager } from './permissions.js';
 import {
   defaultProjectRoot,
-  listProjectDirectories,
   listProjectFiles,
+  pickNativeFolder,
   validateProjectRoot,
   validateProjectRootSync,
+  type NativeFolderPickResult,
   type ProjectInfo,
 } from './project.js';
 import { repairAllSessions, repairInterruptedSession } from './sessions.js';
@@ -32,6 +33,8 @@ export interface ChiefServerOptions {
   client?: ChatClient;
   model?: string;
   think?: boolean;
+  /** Inject a folder picker for tests; defaults to the native macOS chooser. */
+  pickFolder?: () => Promise<NativeFolderPickResult>;
 }
 
 export function deriveSessionTitle(prompt: string, maxLength = TITLE_MAX_LENGTH): string {
@@ -161,6 +164,7 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
   const db = options?.db ?? openDatabase(options?.dbPath);
   const ollama = new Ollama();
   const client = options?.client ?? ollama;
+  const pickFolder = options?.pickFolder ?? pickNativeFolder;
 
   const explicitProject = options?.projectRoot?.trim() || process.env.CHIEF_PROJECT?.trim() || '';
   let initialProject: ProjectInfo;
@@ -203,6 +207,11 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
       sessionPermissions.set(sessionId, permissions);
     }
     return permissions;
+  };
+
+  const activateProject = (project: ProjectInfo): void => {
+    activeProjectRoot = project.root;
+    db.setSetting(SAVED_PROJECT_KEY, project.root);
   };
 
   const server = http.createServer(async (req, res) => {
@@ -253,8 +262,7 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
           });
           return;
         }
-        activeProjectRoot = project.root;
-        db.setSetting(SAVED_PROJECT_KEY, project.root);
+        activateProject(project);
         sendJson(res, 200, {
           projectRoot: project.root,
           projectName: project.name,
@@ -262,16 +270,39 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
         return;
       }
 
-      if (method === 'GET' && pathname === '/directories') {
-        const requested = url.searchParams.get('path') ?? undefined;
+      if (method === 'POST' && pathname === '/project/pick') {
+        if (activeRun) {
+          sendJson(res, 409, { error: 'Cannot switch projects while a run is active.' });
+          return;
+        }
+        let picked: NativeFolderPickResult;
         try {
-          const listing = await listProjectDirectories(requested);
-          sendJson(res, 200, listing);
+          picked = await pickFolder();
+        } catch (error) {
+          sendJson(res, 500, {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return;
+        }
+        if (picked.canceled) {
+          sendJson(res, 200, { canceled: true });
+          return;
+        }
+        let project: ProjectInfo;
+        try {
+          project = await validateProjectRoot(picked.path);
         } catch (error) {
           sendJson(res, 400, {
             error: error instanceof Error ? error.message : String(error),
           });
+          return;
         }
+        activateProject(project);
+        sendJson(res, 200, {
+          canceled: false,
+          projectRoot: project.root,
+          projectName: project.name,
+        });
         return;
       }
 
