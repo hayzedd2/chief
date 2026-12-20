@@ -29,6 +29,17 @@ function PermissionPreview({ call, path }: { call: ToolCall; path?: string }) {
     }
   }
 
+  if (call.name === 'shell') {
+    const command = getStringArg(call.args, 'command');
+    if (command !== undefined) {
+      return (
+        <pre className="scrollbar-subtle max-h-64 overflow-auto rounded-lg border border-border bg-[#171717] p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground/90">
+          {command}
+        </pre>
+      );
+    }
+  }
+
   if (call.name === 'write_file') {
     const content = getStringArg(call.args, 'content');
     if (content !== undefined) {

@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { Ollama } from 'ollama';
 import type { ChatRequest, ChatResponse, Message, ToolCall } from 'ollama';
 import type { AgentEvent, UiEvent } from './events.js';
+import { INTERRUPTED_TOOL_OUTPUT } from './events.js';
 import type { StepEntries, StoredMessage } from './db.js';
 import { PermissionManager } from './permissions.js';
 import { repairInterruptedSession, type SessionDatabase } from './sessions.js';
@@ -28,9 +29,9 @@ export function buildSystemPrompt(projectRoot: string, projectContext = ''): str
     `You are Chief, a coding agent working on the project "${name}" at ${projectRoot}.`,
     'Tool paths are relative to the project root: use "src/index.ts" or "." for the root.',
     'Inspect the project structure and relevant files before making assumptions; follow existing conventions; read a file before editing it; make small complete edits.',
-    'You cannot run shell commands unless a tool provides that ability; never claim to have run something you did not run.',
+    'Use the shell tool to run commands such as tests, builds, or git when needed. Commands start in the project root and require user permission; never claim a command succeeded unless its tool result says it did.',
     'Use the tools to inspect, change, or delete files; never claim an action succeeded unless its tool result says it did.',
-    'If a tool result says "User denied this action.", say the file was not created, changed, or deleted because permission was denied.',
+    'If a tool result says "User denied this action.", say the action was not performed because permission was denied.',
     'If a tool reports an error, explain it briefly. When finished, say what you did.',
   ];
   if (projectContext.trim() !== '') {
@@ -502,8 +503,32 @@ export class Agent {
             }
 
             outcome = allowed
-              ? await this.tools.runValidated(tool, parsedArgs)
+              ? await this.tools.runValidated(tool, parsedArgs, { signal })
               : { ok: false, output: DENIED_MESSAGE };
+          }
+
+          if (signal?.aborted) {
+            const resultEvent: AgentEvent = {
+              type: 'tool_result',
+              id,
+              ok: false,
+              output: INTERRUPTED_TOOL_OUTPUT,
+              interrupted: true,
+            };
+            const toolMessage: Message = {
+              role: 'tool',
+              tool_name: name,
+              content: INTERRUPTED_TOOL_OUTPUT,
+            };
+            messages.push(toolMessage);
+            persist({
+              events: [resultEvent],
+              messages: [toStoredMessage(toolMessage)],
+            });
+            yield resultEvent;
+            persistDone();
+            yield { type: 'done' };
+            return;
           }
 
           const resultEvent: AgentEvent = { type: 'tool_result', id, ok: outcome.ok, output: outcome.output };

@@ -188,6 +188,7 @@ describe('Agent configuration', () => {
       'write_file',
       'edit_file',
       'delete_path',
+      'shell',
     ]);
 
     const messages = request.messages!;
@@ -418,6 +419,31 @@ describe('Agent tool loop', () => {
     expect(results[1]).toMatchObject({ ok: false, output: DENIED_MESSAGE });
     expect(await readFile(path.join(workspace, 'first.txt'), 'utf8')).toBe('one');
     await expect(readFile(path.join(workspace, 'second.txt'), 'utf8')).rejects.toThrow();
+  });
+
+  it('asks permission for shell commands and returns their output', async () => {
+    const { agent, client } = makeAgent([
+      { tool_calls: [{ name: 'shell', arguments: { command: "printf 'shell-ok\\n'" } }] },
+      { content: 'The command succeeded.' },
+    ]);
+
+    const events = await collect(agent, 'Say shell-ok', (event) => {
+      expect(event.name).toBe('shell');
+      expect(event.preview).toContain('$ printf');
+      return 'allow_once';
+    });
+    expect(events.map((event) => event.type)).toEqual([
+      'user_message',
+      'tool_start',
+      'permission_request',
+      'tool_result',
+      'assistant_text',
+      'done',
+    ]);
+    const result = events.find((event) => event.type === 'tool_result');
+    expect(result).toMatchObject({ type: 'tool_result', ok: true, output: 'shell-ok' });
+    const toolMessage = client.requests[1]!.messages!.at(-1)!;
+    expect(toolMessage).toMatchObject({ role: 'tool', tool_name: 'shell', content: 'shell-ok' });
   });
 
   it('returns validation examples and unknown-tool errors as tool results without prompting', async () => {

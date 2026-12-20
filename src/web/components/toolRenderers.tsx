@@ -37,6 +37,8 @@ const stringArg = getStringArg;
 
 /** Short mono summary for a call row; full value is shown in a tooltip. */
 export function summarizeToolCall(call: ToolCall): string {
+  const command = stringArg(call.args, 'command');
+  if (command !== undefined) return command.replace(/\s+/g, ' ').trim();
   const path = stringArg(call.args, 'path');
   if (path && path.trim() !== '') return path;
   if (call.args === undefined) return '';

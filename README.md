@@ -79,10 +79,11 @@ npm run smoke    # Verify the model returns a list_dir tool call; prints PASS or
 
 ## Behavior
 
-- Tools: `list_dir`, `read_file`, `write_file`, `edit_file`, `delete_path`.
-- The agent works in the selected project folder. Tool paths are relative to that project root (use `src/index.ts` or `.` for the root). Paths are resolved with real paths and confined to the project root; `../`, outside absolute paths, and escaping symlinks are rejected.
+- Tools: `list_dir`, `read_file`, `write_file`, `edit_file`, `delete_path`, `shell`.
+- File tools work in the selected project folder. Tool paths are relative to that project root (use `src/index.ts` or `.` for the root). Paths are resolved with real paths and confined to the project root; `../`, outside absolute paths, and escaping symlinks are rejected.
+- The `shell` tool runs commands with `/bin/sh -c` from the selected project folder (not OS-sandboxed, so shell commands can access outside the project). Commands default to a 120s timeout, output is truncated at 30,000 characters, and the UI shows a floating running-shell loader above the composer while a command executes.
 - Before each run, Chief refreshes a bounded project context snapshot (project tree and excerpts from key files such as `README.md`, `package.json`, `pyproject.toml`, `Cargo.toml`, and `go.mod`) in the system prompt.
-- `write_file`, `edit_file`, and `delete_path` require permission. `list_dir` and `read_file` are auto-allowed.
+- `write_file`, `edit_file`, `delete_path`, and `shell` require permission. `list_dir` and `read_file` are auto-allowed.
 - `read_file` stops at 20,000 characters.
 - `edit_file` requires `old` to match exactly once; otherwise the model is told to read the file again.
 - Invalid tool arguments return a readable error with a valid example call.
@@ -98,7 +99,7 @@ src/
   events.ts       typed event contract shared by the agent and UI
   permissions.ts  allow once / always / deny broker
   project.ts      folder validation, project context, directory/file listing
-  tools.ts        project sandbox, tool registry, and file tools
+  tools.ts        project sandbox, tool registry, and file/shell tools
   agent.ts        message loop, guards, and session logging
   db.ts           SQLite sessions, messages, events, and settings
   server.ts       HTTP/SSE API and static UI server

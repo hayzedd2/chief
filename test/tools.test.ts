@@ -2,7 +2,12 @@ import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createToolRegistry, READ_LIMIT, type ToolRegistry } from '../src/tools.js';
+import {
+  createToolRegistry,
+  READ_LIMIT,
+  SHELL_OUTPUT_LIMIT,
+  type ToolRegistry,
+} from '../src/tools.js';
 
 let root: string;
 let outside: string;
@@ -20,13 +25,21 @@ afterEach(async () => {
 });
 
 describe('tool registry', () => {
-  it('exposes the five tools, permission flags, and Ollama tool schemas', () => {
-    expect(tools.names()).toEqual(['list_dir', 'read_file', 'write_file', 'edit_file', 'delete_path']);
+  it('exposes the six tools, permission flags, and Ollama tool schemas', () => {
+    expect(tools.names()).toEqual([
+      'list_dir',
+      'read_file',
+      'write_file',
+      'edit_file',
+      'delete_path',
+      'shell',
+    ]);
     expect(tools.get('list_dir')?.needsPermission({ path: '.' })).toBe(false);
     expect(tools.get('read_file')?.needsPermission({ path: 'a.ts' })).toBe(false);
     expect(tools.get('write_file')?.needsPermission({ path: 'a.ts', content: 'x' })).toBe(true);
     expect(tools.get('edit_file')?.needsPermission({ path: 'a.ts', old: 'a', new: 'b' })).toBe(true);
     expect(tools.get('delete_path')?.needsPermission({ path: 'a.ts' })).toBe(true);
+    expect(tools.get('shell')?.needsPermission({ command: 'ls' })).toBe(true);
 
     const definitions = tools.toOllamaTools();
     expect(definitions.map((tool) => tool.function.name)).toEqual(tools.names());
@@ -34,6 +47,8 @@ describe('tool registry', () => {
     expect(write?.type).toBe('function');
     expect(write?.function.parameters?.properties).toHaveProperty('path');
     expect(write?.function.parameters?.properties).toHaveProperty('content');
+    const shell = definitions.find((tool) => tool.function.name === 'shell');
+    expect(shell?.function.parameters?.properties).toHaveProperty('command');
   });
 });
 
@@ -422,6 +437,70 @@ describe('delete_path', () => {
   });
 });
 
+describe('shell', () => {
+  it('previews the command and optional timeout', () => {
+    expect(tools.get('shell')!.preview({ command: 'npm test' })).toBe(
+      'Run shell command\n$ npm test',
+    );
+    expect(
+      tools.get('shell')!.preview({ command: 'npm test', timeout_ms: 5000 }),
+    ).toContain('Timeout: 5s');
+  });
+
+  it('runs commands in the project root and combines stdout and stderr', async () => {
+    await writeFile(path.join(root, 'hello.ts'), 'inside-project');
+    const result = await tools.execute('shell', {
+      command: "cat hello.ts; printf '\\nwarn\\n' >&2",
+    });
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain('inside-project');
+    expect(result.output).toContain('warn');
+  });
+
+  it('reports a clean exit with no output and non-zero exit codes', async () => {
+    expect(await tools.execute('shell', { command: 'true' })).toEqual({
+      ok: true,
+      output: 'Command exited with code 0.',
+    });
+
+    const failed = await tools.execute('shell', {
+      command: "printf 'bad\\n'; exit 3",
+    });
+    expect(failed.ok).toBe(false);
+    expect(failed.output).toContain('Command exited with code 3.');
+    expect(failed.output).toContain('bad');
+  });
+
+  it('times out and cancels long-running commands', async () => {
+    const timedOut = await tools.execute('shell', {
+      command: 'sleep 5',
+      timeout_ms: 100,
+    });
+    expect(timedOut.ok).toBe(false);
+    expect(timedOut.output).toContain('timed out');
+
+    const controller = new AbortController();
+    const running = tools.execute(
+      'shell',
+      { command: 'sleep 5' },
+      { signal: controller.signal },
+    );
+    setTimeout(() => controller.abort(), 50);
+    const canceled = await running;
+    expect(canceled.ok).toBe(false);
+    expect(canceled.output).toContain('canceled');
+  });
+
+  it('truncates large output', async () => {
+    const result = await tools.execute('shell', {
+      command: "node -e \"process.stdout.write('a'.repeat(40000))\"",
+    });
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain(`[output truncated at ${SHELL_OUTPUT_LIMIT} characters]`);
+    expect(result.output.length).toBeLessThan(SHELL_OUTPUT_LIMIT + 100);
+  });
+});
+
 describe('argument validation', () => {
   const badCases: Array<[string, unknown]> = [
     ['list_dir', { path: 42 }],
@@ -429,6 +508,7 @@ describe('argument validation', () => {
     ['write_file', { path: 'hello.ts' }],
     ['edit_file', { path: 'hello.ts', old: '', new: 'x' }],
     ['delete_path', { path: 42 }],
+    ['shell', { command: '' }],
   ];
 
   it.each(badCases)('returns an example call for invalid %s arguments', async (name, args) => {

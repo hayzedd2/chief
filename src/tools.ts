@@ -1,3 +1,4 @@
+import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { z } from 'zod';
@@ -8,6 +9,10 @@ export interface ToolOutcome {
   output: string;
 }
 
+export interface ToolRunContext {
+  signal?: AbortSignal;
+}
+
 export interface ToolDef<Args = any> {
   name: string;
   description: string;
@@ -16,7 +21,7 @@ export interface ToolDef<Args = any> {
   example: string;
   needsPermission(args: Args): boolean;
   preview(args: Args): string;
-  run(args: Args): Promise<ToolOutcome>;
+  run(args: Args, context?: ToolRunContext): Promise<ToolOutcome>;
 }
 
 export type ValidationResult =
@@ -24,6 +29,9 @@ export type ValidationResult =
   | { ok: false; output: string };
 
 export const READ_LIMIT = 20_000;
+export const SHELL_OUTPUT_LIMIT = 30_000;
+export const SHELL_DEFAULT_TIMEOUT_MS = 120_000;
+export const SHELL_MAX_TIMEOUT_MS = 600_000;
 
 const PREVIEW_LINES = 15;
 const DIFF_SIDE_LINES = 6;
@@ -154,6 +162,46 @@ function previewDelete(args: { path: string }): string {
   ].join('\n');
 }
 
+function previewShell(args: { command: string; timeout_ms?: number }): string {
+  const lines = ['Run shell command', `$ ${args.command}`];
+  if (args.timeout_ms !== undefined) {
+    lines.push(`Timeout: ${Math.round(args.timeout_ms / 1000)}s`);
+  }
+  return lines.join('\n');
+}
+
+function killShellProcess(child: ChildProcess): void {
+  const pid = child.pid;
+  if (!pid || child.exitCode !== null) return;
+  try {
+    if (process.platform === 'win32') {
+      child.kill('SIGTERM');
+    } else {
+      process.kill(-pid, 'SIGTERM');
+    }
+  } catch {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      // The process may already have exited.
+    }
+  }
+  const timer = setTimeout(() => {
+    if (child.exitCode !== null) return;
+    try {
+      if (process.platform === 'win32') child.kill('SIGKILL');
+      else process.kill(-pid, 'SIGKILL');
+    } catch {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // The process may already have exited.
+      }
+    }
+  }, 1000);
+  timer.unref?.();
+}
+
 function countOccurrences(haystack: string, needle: string): number {
   let count = 0;
   let index = 0;
@@ -169,8 +217,8 @@ export interface ToolRegistry {
   names(): string[];
   get(name: string): ToolDef | undefined;
   validate(name: string, rawArgs: unknown): ValidationResult;
-  execute(name: string, rawArgs: unknown): Promise<ToolOutcome>;
-  runValidated(tool: ToolDef, args: any): Promise<ToolOutcome>;
+  execute(name: string, rawArgs: unknown, context?: ToolRunContext): Promise<ToolOutcome>;
+  runValidated(tool: ToolDef, args: any, context?: ToolRunContext): Promise<ToolOutcome>;
   toOllamaTools(): OllamaTool[];
 }
 
@@ -206,6 +254,20 @@ export function createToolRegistry(projectRoot: string): ToolRegistry {
 
   const deletePathSchema = z.object({
     path: relativePath('File or directory to delete.'),
+  });
+
+  const shellSchema = z.object({
+    command: z
+      .string()
+      .min(1)
+      .describe('Shell command to run in the project root, e.g. "npm test".'),
+    timeout_ms: z
+      .number()
+      .int()
+      .min(100)
+      .max(SHELL_MAX_TIMEOUT_MS)
+      .optional()
+      .describe('Optional timeout in milliseconds (default 120000, max 600000).'),
   });
 
   const tools: ToolDef[] = [
@@ -382,6 +444,114 @@ export function createToolRegistry(projectRoot: string): ToolRegistry {
         }
       },
     },
+    {
+      name: 'shell',
+      description:
+        'Run a shell command with the project root as the working directory. Useful for tests, builds, git, and inspecting command output. Commands require user permission and can access files outside the project.',
+      schema: shellSchema,
+      example: 'shell({"command":"npm test"})',
+      needsPermission: () => true,
+      preview: previewShell,
+      run: async (
+        args: z.infer<typeof shellSchema>,
+        context?: ToolRunContext,
+      ): Promise<ToolOutcome> => {
+        const signal = context?.signal;
+        if (signal?.aborted) return fail('Command canceled.');
+
+        const timeoutMs = args.timeout_ms ?? SHELL_DEFAULT_TIMEOUT_MS;
+        const isWindows = process.platform === 'win32';
+        const executable = isWindows ? 'cmd.exe' : '/bin/sh';
+        const shellArgs = isWindows ? ['/d', '/s', '/c', args.command] : ['-c', args.command];
+
+        return await new Promise<ToolOutcome>((resolve) => {
+          let child: ChildProcess;
+          try {
+            child = spawn(executable, shellArgs, {
+              cwd: root,
+              env: { ...process.env, TERM: process.env.TERM || 'dumb' },
+              stdio: ['ignore', 'pipe', 'pipe'],
+              detached: !isWindows,
+            });
+          } catch (error) {
+            resolve(fail(`Could not start shell: ${errorMessage(error)}`));
+            return;
+          }
+
+          let output = '';
+          let truncated = false;
+          let settled = false;
+          let timedOut = false;
+          let aborted = false;
+
+          const append = (chunk: string) => {
+            if (truncated) return;
+            output += chunk;
+            if (output.length > SHELL_OUTPUT_LIMIT) {
+              output = output.slice(0, SHELL_OUTPUT_LIMIT);
+              truncated = true;
+            }
+          };
+          child.stdout?.setEncoding('utf8');
+          child.stderr?.setEncoding('utf8');
+          child.stdout?.on('data', append);
+          child.stderr?.on('data', append);
+
+          const timer = setTimeout(() => {
+            timedOut = true;
+            killShellProcess(child);
+          }, timeoutMs);
+          const onAbort = () => {
+            aborted = true;
+            killShellProcess(child);
+          };
+          signal?.addEventListener('abort', onAbort, { once: true });
+
+          const finish = (outcome: ToolOutcome) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            signal?.removeEventListener('abort', onAbort);
+            resolve(outcome);
+          };
+
+          child.on('error', (error) => {
+            finish(fail(`Could not run command: ${errorMessage(error)}`));
+          });
+
+          child.on('close', (code, closeSignal) => {
+            const cleaned = output.replace(/\r?\n$/, '');
+            const notice = truncated
+              ? `${cleaned ? '\n' : ''}...[output truncated at ${SHELL_OUTPUT_LIMIT} characters]`
+              : '';
+            const details = `${cleaned}${notice}`;
+
+            if (aborted) {
+              finish(fail(details ? `Command canceled.\n${details}` : 'Command canceled.'));
+              return;
+            }
+            if (timedOut) {
+              finish(
+                fail(
+                  `Command timed out after ${timeoutMs}ms.${details ? `\n${details}` : ''}`,
+                ),
+              );
+              return;
+            }
+            if (code === 0) {
+              finish(ok(details || 'Command exited with code 0.'));
+              return;
+            }
+
+            const status =
+              code !== null
+                ? `Command exited with code ${code}.`
+                : `Command terminated by signal ${closeSignal ?? 'unknown'}.`;
+            finish(fail(details ? `${status}\n${details}` : status));
+          });
+        });
+      },
+    },
   ];
 
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
@@ -421,9 +591,13 @@ export function createToolRegistry(projectRoot: string): ToolRegistry {
     return { ok: true, tool, args: parsed.data };
   }
 
-  async function runValidated(tool: ToolDef, args: any): Promise<ToolOutcome> {
+  async function runValidated(
+    tool: ToolDef,
+    args: any,
+    context?: ToolRunContext,
+  ): Promise<ToolOutcome> {
     try {
-      return await tool.run(args);
+      return await tool.run(args, context);
     } catch (error) {
       return fail(`${tool.name} failed: ${errorMessage(error)}`);
     }
@@ -435,10 +609,10 @@ export function createToolRegistry(projectRoot: string): ToolRegistry {
     get: (name) => byName.get(name),
     validate,
     runValidated,
-    execute: async (name, rawArgs) => {
+    execute: async (name, rawArgs, context) => {
       const result = validate(name, rawArgs);
       if (!result.ok) return fail(result.output);
-      return runValidated(result.tool, result.args);
+      return runValidated(result.tool, result.args, context);
     },
     toOllamaTools: () =>
       tools.map((tool) => {
