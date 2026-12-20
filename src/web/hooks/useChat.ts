@@ -6,13 +6,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
-function parseSavedPermissions(value: unknown): string[] | null {
-  if (!Array.isArray(value)) return null;
-  return value.filter(
-    (item): item is string => typeof item === 'string' && item.trim().length > 0,
-  );
-}
-
 async function readErrorMessage(response: Response, fallback: string): Promise<string> {
   try {
     const data = (await response.json()) as unknown;
@@ -35,7 +28,6 @@ export function useChat(): ChatController {
   const [think, setThink] = useState(false);
   const [tokens, setTokens] = useState(0);
   const [files, setFiles] = useState<string[]>([]);
-  const [savedPermissions, setSavedPermissions] = useState<string[]>([]);
   const [connected, setConnected] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
 
@@ -80,7 +72,6 @@ export function useChat(): ChatController {
         setWorkspaceName(config.workspaceName || 'workspace');
         setThink(Boolean(config.think));
         setTokens(typeof config.tokens === 'number' ? config.tokens : 0);
-        setSavedPermissions(parseSavedPermissions(config.savedPermissions) ?? []);
         setConnected(true);
         setServerError(null);
         await refreshFiles();
@@ -263,59 +254,23 @@ export function useChat(): ChatController {
     setTokens(0);
     setServerError(null);
     try {
-      const response = await fetch('/reset', { method: 'POST' });
-      if (response.ok) {
-        const data = (await response.json().catch(() => null)) as unknown;
-        if (isRecord(data)) {
-          const saved = parseSavedPermissions(data.savedPermissions);
-          if (saved) setSavedPermissions(saved);
-        }
-      }
+      await fetch('/reset', { method: 'POST' });
       await refreshFiles();
     } catch {
       // UI is already cleared; backend errors will show on next send
     }
   }, [refreshFiles]);
 
-  const decide = useCallback<PermissionDecider>(async (id, decision, options) => {
+  const decide = useCallback<PermissionDecider>(async (id, decision) => {
     const response = await fetch('/approve', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id,
-        decision,
-        remember: options?.remember === true,
-      }),
+      body: JSON.stringify({ id, decision }),
     });
     if (!response.ok) {
       throw new Error(await readErrorMessage(response, 'Could not submit permission decision'));
     }
-    try {
-      const data = (await response.json()) as unknown;
-      if (isRecord(data)) {
-        const saved = parseSavedPermissions(data.savedPermissions);
-        if (saved) setSavedPermissions(saved);
-      }
-    } catch {
-      // The permission decision was accepted; a missing config payload is harmless.
-    }
     setEvents((previous) => [...previous, { type: 'permission_decision', id, decision }]);
-  }, []);
-
-  const revokePermission = useCallback(async (tool?: string): Promise<void> => {
-    const response = await fetch('/permissions/revoke', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(tool ? { tool } : {}),
-    });
-    if (!response.ok) {
-      throw new Error(await readErrorMessage(response, 'Could not revoke saved permission'));
-    }
-    const data = (await response.json()) as unknown;
-    if (isRecord(data)) {
-      const saved = parseSavedPermissions(data.savedPermissions);
-      if (saved) setSavedPermissions(saved);
-    }
   }, []);
 
   return {
@@ -328,7 +283,6 @@ export function useChat(): ChatController {
     think,
     tokens,
     files,
-    savedPermissions,
     serverError,
     connected,
     setModel,
@@ -338,6 +292,5 @@ export function useChat(): ChatController {
     stop,
     reset,
     decide,
-    revokePermission,
   };
 }

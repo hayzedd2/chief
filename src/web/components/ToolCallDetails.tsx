@@ -16,6 +16,7 @@ export function ToolCallDetails({ call }: { call: ToolCall }) {
   const failed =
     call.status === 'error' ||
     call.status === 'denied' ||
+    call.status === 'interrupted' ||
     (result !== null && !result.ok);
 
   return (
@@ -45,7 +46,13 @@ export function ToolCallDetails({ call }: { call: ToolCall }) {
           <ToolDetailBlock long={isLongText(result.output, 800, 14)}>
             <Alert variant="destructive">
               <CircleAlert aria-hidden="true" />
-              <AlertTitle>{call.status === 'denied' ? 'Denied' : 'Error'}</AlertTitle>
+              <AlertTitle>
+                {call.status === 'denied'
+                  ? 'Denied'
+                  : call.status === 'interrupted'
+                    ? 'Interrupted'
+                    : 'Error'}
+              </AlertTitle>
               <AlertDescription className="break-words whitespace-pre-wrap">
                 {result.output}
               </AlertDescription>

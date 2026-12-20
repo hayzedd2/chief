@@ -51,8 +51,9 @@ function FileChangeRow({
   const path = getStringArg(call.args, 'path') ?? 'file';
   const { dir, name } = splitPath(path);
   const stats = useMemo(() => computeLineStats(call), [call]);
-  const pending = call.permission?.state === 'pending';
+  const pending = call.permission?.state === 'pending' && call.status === 'running';
   const denied = call.permission?.state === 'denied' || call.status === 'denied';
+  const interrupted = call.status === 'interrupted';
   const errored = call.status === 'error';
   const running = call.status === 'running' && !pending;
   const expanded = pending || open;
@@ -81,7 +82,11 @@ function FileChangeRow({
           <LoaderCircle className="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
         ) : null}
 
-        {denied ? (
+        {interrupted ? (
+          <span className="shrink-0 rounded-sm bg-[#2a2a2a] px-1.5 py-0.5 text-[10px] font-medium text-[#bdbdbd]">
+            Interrupted
+          </span>
+        ) : denied ? (
           <span className="shrink-0 rounded-sm bg-destructive/15 px-1.5 py-0.5 text-[10px] font-medium text-[#e56b73]">
             Denied
           </span>
@@ -110,6 +115,10 @@ function FileChangeRow({
         <div className="border-t border-[#262626] bg-[#151515] p-2.5">
           {pending ? (
             <PermissionCard call={call} onDecision={onDecision} embedded />
+          ) : interrupted ? (
+            <div className="rounded-md border border-[#343434] bg-[#1c1c1c] px-3 py-2 font-mono text-xs whitespace-pre-wrap text-[#bdbdbd]">
+              {call.result?.output ?? 'Tool call was interrupted before completion.'}
+            </div>
           ) : errored || denied ? (
             <div className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 font-mono text-xs whitespace-pre-wrap text-[#e59393]">
               {call.result?.output ?? (denied ? 'Permission denied.' : 'Tool failed.')}

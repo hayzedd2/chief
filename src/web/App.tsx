@@ -155,10 +155,8 @@ export default function App() {
               connected={chat.connected}
               think={chat.think}
               filesOpen={filesOpen}
-              savedPermissions={chat.savedPermissions}
               onToggleFiles={() => setFilesOpen((prev) => !prev)}
               onToggleThink={() => chat.setThink(!chat.think)}
-              onRevokePermission={chat.revokePermission}
               onReset={handleReset}
             />
 

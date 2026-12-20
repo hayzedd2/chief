@@ -29,7 +29,12 @@ export interface ToolResultEvent {
   id: string;
   ok: boolean;
   output: string;
+  /** True when the call was repaired after an interrupted run. */
+  interrupted?: boolean;
 }
+
+/** Tool result text persisted for calls left unfinished by an interrupted run. */
+export const INTERRUPTED_TOOL_OUTPUT = 'Tool call was interrupted before completion.';
 
 export interface CompactedEvent {
   type: 'compacted';

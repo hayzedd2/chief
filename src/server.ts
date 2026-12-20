@@ -9,36 +9,6 @@ import { defaultWorkspaceRoot, listWorkspaceFiles } from './tools.js';
 
 const DEFAULT_PORT = 8787;
 const MAX_BODY_BYTES = 1_048_576;
-const PERMISSIONS_FILE_NAME = 'permissions.json';
-
-export async function loadSavedPermissions(filePath: string): Promise<Set<string>> {
-  try {
-    const raw = await fs.readFile(filePath, 'utf8');
-    const data = JSON.parse(raw) as unknown;
-    if (
-      typeof data === 'object' &&
-      data !== null &&
-      'alwaysAllowed' in data &&
-      Array.isArray((data as { alwaysAllowed: unknown }).alwaysAllowed)
-    ) {
-      const names = (data as { alwaysAllowed: unknown[] }).alwaysAllowed.filter(
-        (item): item is string => typeof item === 'string' && item.trim().length > 0,
-      );
-      return new Set(names);
-    }
-  } catch {
-    // No saved permissions file yet or unreadable
-  }
-  return new Set();
-}
-
-export async function saveSavedPermissions(filePath: string, allowed: Set<string>): Promise<void> {
-  await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const payload = JSON.stringify({ alwaysAllowed: [...allowed].sort() }, null, 2);
-  const tempPath = `${filePath}.${process.pid}.tmp`;
-  await fs.writeFile(tempPath, `${payload}\n`, 'utf8');
-  await fs.rename(tempPath, filePath);
-}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -150,24 +120,12 @@ export function createChiefServer(options?: {
   port?: number;
   workspaceRoot?: string;
   uiDir?: string;
-  permissionsFile?: string;
 }): http.Server {
   const workspaceRoot = path.resolve(options?.workspaceRoot ?? defaultWorkspaceRoot());
   const projectRoot = process.cwd();
   const uiDir = path.resolve(options?.uiDir ?? path.join(projectRoot, 'dist', 'ui'));
-  const permissionsFile = path.resolve(
-    options?.permissionsFile ?? path.join(projectRoot, '.chief', PERMISSIONS_FILE_NAME),
-  );
   const ollama = new Ollama();
   const agent = new Agent({ workspaceRoot, client: ollama });
-
-  let savedPermissions = new Set<string>();
-  const permissionsReady = loadSavedPermissions(permissionsFile).then((loaded) => {
-    savedPermissions = loaded;
-    for (const toolName of savedPermissions) {
-      agent.permissions.allowAlways(toolName);
-    }
-  });
 
   let history: Message[] = [{ role: 'system', content: SYSTEM_PROMPT }];
   let currentModel = agent.model;
@@ -176,7 +134,6 @@ export function createChiefServer(options?: {
   let totalTokens = 0;
 
   const server = http.createServer(async (req, res) => {
-    await permissionsReady;
     const method = req.method ?? 'GET';
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
     const pathname = url.pathname;
@@ -194,7 +151,6 @@ export function createChiefServer(options?: {
           think: currentThink,
           active: activeRun !== null,
           tokens: totalTokens,
-          savedPermissions: [...savedPermissions].sort(),
         });
         return;
       }
@@ -224,52 +180,19 @@ export function createChiefServer(options?: {
         const body = (await readJsonBody(req)) as Record<string, unknown>;
         const id = typeof body.id === 'string' ? body.id : '';
         const decision = body.decision;
-        const remember = body.remember === true;
 
         if (!id || !isPermissionDecision(decision)) {
           sendJson(res, 400, { error: 'Expected { id, decision } with allow_once, allow_always, or deny.' });
           return;
         }
 
-        const toolName = agent.permissions.getPendingName(id);
         const resolved = agent.permissions.decide(id, decision);
         if (!resolved) {
           sendJson(res, 404, { error: 'Permission request is no longer pending.' });
           return;
         }
 
-        if (remember && toolName && decision === 'allow_always') {
-          agent.permissions.allowAlways(toolName);
-          savedPermissions.add(toolName);
-          await saveSavedPermissions(permissionsFile, savedPermissions);
-        }
-
-        sendJson(res, 200, {
-          ok: true,
-          savedPermissions: [...savedPermissions].sort(),
-        });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/permissions/revoke') {
-        const body = (await readJsonBody(req)) as Record<string, unknown>;
-        const tool = typeof body.tool === 'string' ? body.tool.trim() : '';
-
-        if (tool) {
-          savedPermissions.delete(tool);
-          agent.permissions.revoke(tool);
-        } else {
-          for (const name of savedPermissions) {
-            agent.permissions.revoke(name);
-          }
-          savedPermissions.clear();
-        }
-
-        await saveSavedPermissions(permissionsFile, savedPermissions);
-        sendJson(res, 200, {
-          ok: true,
-          savedPermissions: [...savedPermissions].sort(),
-        });
+        sendJson(res, 200, { ok: true });
         return;
       }
 
@@ -292,14 +215,8 @@ export function createChiefServer(options?: {
         }
         history = [{ role: 'system', content: SYSTEM_PROMPT }];
         agent.permissions.reset();
-        for (const toolName of savedPermissions) {
-          agent.permissions.allowAlways(toolName);
-        }
         totalTokens = 0;
-        sendJson(res, 200, {
-          ok: true,
-          savedPermissions: [...savedPermissions].sort(),
-        });
+        sendJson(res, 200, { ok: true });
         return;
       }
 

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { CodeBlock } from '@/components/CodeBlock';
 import { DiffBlock } from '@/components/DiffBlock';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { getStringArg } from '@/components/toolRenderers';
 import { toolDisplayName } from '@/lib/grouping';
 import { inferLanguageFromPath } from '@/lib/language';
@@ -57,7 +56,6 @@ export function PermissionCard({
 }: PermissionCardProps) {
   const [submitting, setSubmitting] = useState<PermissionDecision | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [remember, setRemember] = useState(true);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -72,18 +70,13 @@ export function PermissionCard({
   const target = path || previewHeader || 'Unknown target';
   const displayName = toolDisplayName(call.name).toLowerCase();
   const busy = submitting !== null;
-  const rememberId = `remember-permission-${call.id}`;
 
   async function submit(decision: PermissionDecision) {
     if (busy) return;
     setSubmitting(decision);
     setError(null);
     try {
-      await onDecision(
-        call.id,
-        decision,
-        decision === 'allow_always' && remember ? { remember: true } : undefined,
-      );
+      await onDecision(call.id, decision);
     } catch (cause) {
       if (!mountedRef.current) return;
       setError(
@@ -162,20 +155,6 @@ export function PermissionCard({
             {submitting === 'deny' ? 'Denying…' : 'Deny'}
           </Button>
         </div>
-
-        <label
-          htmlFor={rememberId}
-          className="flex w-fit cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
-          title="Persist this tool permission across restarts and new sessions."
-        >
-          <Checkbox
-            id={rememberId}
-            checked={remember}
-            onCheckedChange={(checked) => setRemember(checked === true)}
-            disabled={busy}
-          />
-          <span>Remember “Always allow” for future sessions</span>
-        </label>
       </div>
     </div>
   );

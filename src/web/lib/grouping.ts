@@ -40,13 +40,13 @@ export function groupLabel(calls: readonly ToolCall[]): string {
 
 /** A group is still running while any call is unfinished or awaiting permission. */
 export function isGroupRunning(group: ToolGroupDisplayItem): boolean {
-  return group.calls.some(
-    (call) => call.status === 'running' || call.permission?.state === 'pending',
-  );
+  return group.calls.some((call) => call.status === 'running');
 }
 
 export function hasPendingPermission(group: ToolGroupDisplayItem): boolean {
-  return group.calls.some((call) => call.permission?.state === 'pending');
+  return group.calls.some(
+    (call) => call.status === 'running' && call.permission?.state === 'pending',
+  );
 }
 
 /**
@@ -141,6 +141,12 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
       case 'tool_result': {
         const call = findCall(event.id);
         if (!call) break;
+
+        if (event.interrupted) {
+          call.result = { ok: false, output: event.output };
+          call.status = 'interrupted';
+          break;
+        }
 
         const denied =
           call.permission?.state === 'denied' || event.output === DENIED_TOOL_OUTPUT;

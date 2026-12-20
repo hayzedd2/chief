@@ -35,6 +35,13 @@ function StatusIcon({ status }: { status: ToolStatus }) {
       </span>
     );
   }
+  if (status === 'interrupted') {
+    return (
+      <span className="inline-flex shrink-0 text-muted-foreground" role="img" aria-label="Interrupted">
+        <Ban className="size-3.5" aria-hidden="true" />
+      </span>
+    );
+  }
   return (
     <span className="inline-flex shrink-0 text-destructive" role="img" aria-label="Error">
       <CircleX className="size-3.5" aria-hidden="true" />
@@ -52,9 +59,10 @@ export function ToolCallRow({
   const [open, setOpen] = useState(false);
   const displayName = toolDisplayName(call.name);
   const summary = summarizeToolCall(call);
-  const pending = call.permission?.state === 'pending';
+  const pending = call.permission?.state === 'pending' && call.status === 'running';
   const allowed = call.permission?.state === 'allowed';
   const denied = call.permission?.state === 'denied' || call.status === 'denied';
+  const interrupted = call.status === 'interrupted';
   const isSimpleRead = call.name === 'read_file' && !pending;
 
   if (isSimpleRead) {
@@ -74,6 +82,10 @@ export function ToolCallRow({
         {call.status === 'error' ? (
           <span className="shrink-0 text-[11px] font-medium text-destructive">
             {call.result?.output || 'Error'}
+          </span>
+        ) : interrupted ? (
+          <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+            Interrupted
           </span>
         ) : call.status === 'running' ? (
           <LoaderCircle
@@ -112,7 +124,11 @@ export function ToolCallRow({
             ) : (
               <span className="min-w-0 flex-1" />
             )}
-            {allowed ? (
+            {interrupted ? (
+              <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
+                Interrupted
+              </span>
+            ) : allowed ? (
               <span className="shrink-0 text-[11px] font-medium text-muted-foreground">
                 Allowed
               </span>

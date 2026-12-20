@@ -79,6 +79,32 @@ describe('groupEvents', () => {
     expect(isGroupRunning(group)).toBe(true);
   });
 
+  it('marks an interrupted result as interrupted and stops treating it as pending', () => {
+    const events: UiEvent[] = [
+      start('w1', 'write_file', { path: 'a.ts', content: 'x' }),
+      permission('w1', 'write_file'),
+      {
+        type: 'tool_result',
+        id: 'w1',
+        ok: false,
+        output: 'Tool call was interrupted before completion.',
+        interrupted: true,
+      },
+    ];
+
+    const group = firstGroup(events);
+    expect(group.calls[0]).toMatchObject({
+      id: 'w1',
+      status: 'interrupted',
+      result: {
+        ok: false,
+        output: 'Tool call was interrupted before completion.',
+      },
+    });
+    expect(isGroupRunning(group)).toBe(false);
+    expect(hasPendingPermission(group)).toBe(false);
+  });
+
   it('breaks a group at assistant text and starts a new one for the next call', () => {
     const events: UiEvent[] = [
       start('a', 'read_file', { path: 'a.ts' }),

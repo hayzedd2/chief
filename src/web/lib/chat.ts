@@ -12,7 +12,6 @@ export interface ServerConfig {
   think: boolean;
   active: boolean;
   tokens: number;
-  savedPermissions?: string[];
 }
 
 export interface ChatController {
@@ -25,7 +24,6 @@ export interface ChatController {
   think: boolean;
   tokens: number;
   files: string[];
-  savedPermissions: string[];
   serverError: string | null;
   connected: boolean;
   setModel(model: string): void;
@@ -35,5 +33,4 @@ export interface ChatController {
   stop(): Promise<void>;
   reset(): Promise<void>;
   decide: PermissionDecider;
-  revokePermission(tool?: string): Promise<void>;
 }

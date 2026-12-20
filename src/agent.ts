@@ -3,8 +3,10 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Ollama } from 'ollama';
 import type { ChatRequest, ChatResponse, Message, ToolCall } from 'ollama';
-import type { AgentEvent } from './events.js';
+import type { AgentEvent, UiEvent } from './events.js';
+import type { StepEntries, StoredMessage } from './db.js';
 import { PermissionManager } from './permissions.js';
+import { repairInterruptedSession, type SessionDatabase } from './sessions.js';
 import {
   createToolRegistry,
   defaultWorkspaceRoot,
@@ -37,6 +39,11 @@ export interface UsageInfo {
   totalTokens: number;
 }
 
+export interface SessionRunContext {
+  db: SessionDatabase;
+  sessionId: string;
+}
+
 export interface RunOptions {
   signal?: AbortSignal;
   history?: Message[];
@@ -44,6 +51,10 @@ export interface RunOptions {
   think?: boolean;
   onUsage?: (usage: UsageInfo) => void;
   onThinking?: (thinking: string) => void;
+  /** Persist messages and events for this session, and resume from its history. */
+  session?: SessionRunContext;
+  /** Text emitted for the user_message event when it differs from the model prompt. */
+  displayPrompt?: string;
 }
 
 export interface AgentOptions {
@@ -101,6 +112,17 @@ function safeNeedsPermission(tool: ToolDef, args: unknown): boolean {
   }
 }
 
+function toStoredMessage(message: Message): StoredMessage {
+  return {
+    role: message.role,
+    content: message.content,
+    ...(message.tool_calls && message.tool_calls.length > 0
+      ? { tool_calls: message.tool_calls }
+      : {}),
+    ...(message.tool_name ? { tool_name: message.tool_name } : {}),
+  };
+}
+
 export class Agent {
   readonly model: string;
   readonly tools: ToolRegistry;
@@ -137,18 +159,53 @@ export class Agent {
   }
 
   async *run(prompt: string, runOptions: RunOptions = {}): AsyncGenerator<AgentEvent, void, void> {
-    yield { type: 'user_message', text: prompt };
+    const session = runOptions.session;
+    const displayPrompt = runOptions.displayPrompt ?? prompt;
+    let hadStoredMessages = false;
+
+    let messages: Message[];
+    if (session) {
+      repairInterruptedSession(session.db, session.sessionId);
+      const stored = session.db.listMessages(session.sessionId);
+      hadStoredMessages = stored.length > 0;
+      messages = hadStoredMessages ? stored : [{ role: 'system', content: SYSTEM_PROMPT }];
+      if (messages.length === 0 || messages[0]?.role !== 'system') {
+        messages.unshift({ role: 'system', content: SYSTEM_PROMPT });
+      }
+    } else {
+      messages = runOptions.history ?? [{ role: 'system', content: SYSTEM_PROMPT }];
+      if (messages.length === 0 || messages[0]?.role !== 'system') {
+        messages.unshift({ role: 'system', content: SYSTEM_PROMPT });
+      }
+    }
+    messages.push({ role: 'user', content: prompt });
+
+    const persist = (entries: StepEntries): void => {
+      if (session) session.db.appendStep(session.sessionId, entries);
+    };
+    const persistEvent = (event: UiEvent): void => {
+      persist({ events: [event] });
+    };
+    const persistDone = (): void => {
+      persistEvent({ type: 'done' });
+    };
+
+    if (session) {
+      const initialMessages: StoredMessage[] = [];
+      if (!hadStoredMessages) {
+        initialMessages.push({ role: 'system', content: SYSTEM_PROMPT });
+      }
+      initialMessages.push({ role: 'user', content: prompt });
+      persist({
+        events: [{ type: 'user_message', text: displayPrompt }],
+        messages: initialMessages,
+      });
+    }
+    yield { type: 'user_message', text: displayPrompt };
 
     const model = runOptions.model?.trim() || this.model;
     const think = runOptions.think ?? this.think;
     const signal = runOptions.signal;
-    const messages: Message[] = runOptions.history ?? [
-      { role: 'system', content: SYSTEM_PROMPT },
-    ];
-    if (messages.length === 0 || messages[0]?.role !== 'system') {
-      messages.unshift({ role: 'system', content: SYSTEM_PROMPT });
-    }
-    messages.push({ role: 'user', content: prompt });
 
     let lastSignature: string | null = null;
     let repeatCount = 0;
@@ -156,6 +213,7 @@ export class Agent {
     try {
       for (let iteration = 0; iteration < this.maxIterations; iteration += 1) {
         if (signal?.aborted) {
+          persistDone();
           yield { type: 'done' };
           return;
         }
@@ -175,10 +233,16 @@ export class Agent {
           });
         } catch (error) {
           if (signal?.aborted) {
+            persistDone();
             yield { type: 'done' };
             return;
           }
-          yield { type: 'error', message: `Ollama request failed: ${errorMessage(error)}` };
+          const errorEvent: AgentEvent = {
+            type: 'error',
+            message: `Ollama request failed: ${errorMessage(error)}`,
+          };
+          persist({ events: [errorEvent, { type: 'done' }] });
+          yield errorEvent;
           yield { type: 'done' };
           return;
         }
@@ -188,14 +252,19 @@ export class Agent {
         if (runOptions.onUsage) {
           const promptTokens = typeof response.prompt_eval_count === 'number' ? response.prompt_eval_count : 0;
           const evalTokens = typeof response.eval_count === 'number' ? response.eval_count : 0;
-          runOptions.onUsage({
+          const usage = {
             promptTokens,
             evalTokens,
             totalTokens: promptTokens + evalTokens,
-          });
+          };
+          if (session) {
+            persistEvent({ type: 'usage', ...usage });
+          }
+          runOptions.onUsage(usage);
         }
 
         if (signal?.aborted) {
+          persistDone();
           yield { type: 'done' };
           return;
         }
@@ -210,31 +279,38 @@ export class Agent {
 
         if (toolCalls.length === 0) {
           if (content.trim() !== '') {
-            messages.push({
+            const assistantMessage: Message = {
               role: 'assistant',
               content,
               ...(typeof message.thinking === 'string' && message.thinking !== ''
                 ? { thinking: message.thinking }
                 : {}),
-            });
-            yield { type: 'assistant_text', text: content };
+            };
+            messages.push(assistantMessage);
+            const assistantEvent: AgentEvent = { type: 'assistant_text', text: content };
+            persist({ events: [assistantEvent], messages: [toStoredMessage(assistantMessage)] });
+            yield assistantEvent;
           }
+          persistDone();
           yield { type: 'done' };
           return;
         }
 
         // Keep the assistant turn (including thinking, if any) in history for the model.
-        messages.push({
+        const assistantMessage: Message = {
           role: 'assistant',
           content,
           ...(typeof message.thinking === 'string' && message.thinking !== ''
             ? { thinking: message.thinking }
             : {}),
           tool_calls: toolCalls,
-        });
+        };
+        messages.push(assistantMessage);
+        persist({ messages: [toStoredMessage(assistantMessage)] });
 
         for (const rawCall of toolCalls) {
           if (signal?.aborted) {
+            persistDone();
             yield { type: 'done' };
             return;
           }
@@ -252,16 +328,20 @@ export class Agent {
           }
 
           if (repeatCount >= 3) {
-            yield {
+            const errorEvent: AgentEvent = {
               type: 'error',
               message: `Loop detected: the model repeated the same tool call "${name}" 3 times in a row. Stopping.`,
             };
+            persist({ events: [errorEvent, { type: 'done' }] });
+            yield errorEvent;
             yield { type: 'done' };
             return;
           }
 
           const id = `call_${randomUUID()}`;
-          yield { type: 'tool_start', id, name, args };
+          const startEvent: AgentEvent = { type: 'tool_start', id, name, args };
+          persistEvent(startEvent);
+          yield startEvent;
 
           let outcome: ToolOutcome;
           const validation = this.tools.validate(name, args);
@@ -276,12 +356,18 @@ export class Agent {
             if (safeNeedsPermission(tool, parsedArgs) && !this.permissions.isAllowed(tool.name)) {
               const preview = safePreview(tool, parsedArgs);
               const decisionPromise = this.permissions.request({ id, name: tool.name, preview });
-              yield { type: 'permission_request', id, name: tool.name, preview };
+              const requestEvent: AgentEvent = { type: 'permission_request', id, name: tool.name, preview };
+              persistEvent(requestEvent);
+              yield requestEvent;
               const decision = await decisionPromise;
+              if (!signal?.aborted) {
+                persistEvent({ type: 'permission_decision', id, decision });
+              }
               allowed = !signal?.aborted && decision !== 'deny';
             }
 
             if (signal?.aborted) {
+              persistDone();
               yield { type: 'done' };
               return;
             }
@@ -291,26 +377,37 @@ export class Agent {
               : { ok: false, output: DENIED_MESSAGE };
           }
 
-          yield { type: 'tool_result', id, ok: outcome.ok, output: outcome.output };
-          messages.push({
+          const resultEvent: AgentEvent = { type: 'tool_result', id, ok: outcome.ok, output: outcome.output };
+          const toolMessage: Message = {
             role: 'tool',
             tool_name: name,
             content: outcome.output,
+          };
+          messages.push(toolMessage);
+          persist({
+            events: [resultEvent],
+            messages: [toStoredMessage(toolMessage)],
           });
+          yield resultEvent;
         }
       }
 
-      yield {
+      const errorEvent: AgentEvent = {
         type: 'error',
         message: `Stopped after ${this.maxIterations} iterations without a final answer.`,
       };
+      persist({ events: [errorEvent, { type: 'done' }] });
+      yield errorEvent;
       yield { type: 'done' };
     } catch (error) {
       if (signal?.aborted) {
+        persistDone();
         yield { type: 'done' };
         return;
       }
-      yield { type: 'error', message: `Agent error: ${errorMessage(error)}` };
+      const errorEvent: AgentEvent = { type: 'error', message: `Agent error: ${errorMessage(error)}` };
+      persist({ events: [errorEvent, { type: 'done' }] });
+      yield errorEvent;
       yield { type: 'done' };
     }
   }
