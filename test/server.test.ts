@@ -1,0 +1,635 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { ChatRequest, ChatResponse, ToolCall } from 'ollama';
+import type { ChatClient } from '../src/agent.js';
+import { openDatabase } from '../src/db.js';
+import { INTERRUPTED_TOOL_OUTPUT, type UiEvent } from '../src/events.js';
+import { createChiefServer, deriveSessionTitle } from '../src/server.js';
+
+interface ScriptToolCall {
+  name: string;
+  arguments?: unknown;
+}
+
+interface ScriptResponse {
+  content?: string;
+  tool_calls?: ScriptToolCall[];
+}
+
+type ScriptItem = ScriptResponse | Error;
+
+interface ScriptedClientOptions {
+  waitBeforeFirstResponse?: Promise<void>;
+  onChat?: (request: ChatRequest, index: number) => void;
+}
+
+class ScriptedClient implements ChatClient {
+  readonly requests: ChatRequest[] = [];
+  private readonly script: ScriptItem[];
+  private readonly options: ScriptedClientOptions;
+  private waited = false;
+
+  constructor(script: ScriptItem[], options: ScriptedClientOptions = {}) {
+    this.script = [...script];
+    this.options = options;
+  }
+
+  async chat(request: ChatRequest & { stream?: false }): Promise<ChatResponse> {
+    const index = this.requests.length;
+    const snapshot = structuredClone(request);
+    this.requests.push(snapshot);
+    this.options.onChat?.(snapshot, index);
+
+    if (!this.waited && this.options.waitBeforeFirstResponse) {
+      this.waited = true;
+      await this.options.waitBeforeFirstResponse;
+    }
+
+    const next = this.script.shift();
+    if (!next) throw new Error('ScriptedClient: no scripted response left');
+    if (next instanceof Error) throw next;
+
+    const toolCalls = next.tool_calls?.map(
+      (call): ToolCall => ({
+        function: {
+          name: call.name,
+          arguments: (call.arguments ?? {}) as Record<string, unknown>,
+        },
+      }),
+    );
+
+    return {
+      model: request.model,
+      created_at: new Date('2026-12-20T00:00:00.000Z'),
+      message: {
+        role: 'assistant',
+        content: next.content ?? '',
+        ...(toolCalls ? { tool_calls: toolCalls } : {}),
+      },
+      done: true,
+      done_reason: 'stop',
+      total_duration: 0,
+      load_duration: 0,
+      prompt_eval_count: 0,
+      prompt_eval_duration: 0,
+      eval_count: 0,
+      eval_duration: 0,
+    };
+  }
+}
+
+interface TestServer {
+  baseUrl: string;
+  client: ScriptedClient;
+  close: () => Promise<void>;
+}
+
+let root: string;
+let workspace: string;
+let dbPath: string;
+const closers: Array<() => Promise<void>> = [];
+
+beforeEach(async () => {
+  root = await mkdtemp(path.join(tmpdir(), 'chief-http-'));
+  workspace = path.join(root, 'workspace');
+  dbPath = path.join(root, 'data', 'chief.db');
+  await mkdir(workspace, { recursive: true });
+  await writeFile(path.join(workspace, 'hello.ts'), "console.log('hello');\n");
+  closers.length = 0;
+});
+
+afterEach(async () => {
+  while (closers.length > 0) {
+    const close = closers.pop()!;
+    await close();
+  }
+  await rm(root, { recursive: true, force: true });
+});
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+async function startServer(
+  script: ScriptItem[],
+  options: ScriptedClientOptions = {},
+): Promise<TestServer> {
+  const client = new ScriptedClient(script, options);
+  const server = createChiefServer({
+    workspaceRoot: workspace,
+    uiDir: path.join(root, 'ui'),
+    dbPath,
+    client,
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') {
+    throw new Error('Expected a TCP server address');
+  }
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  };
+  closers.push(close);
+  return { baseUrl: `http://127.0.0.1:${address.port}`, client, close };
+}
+
+async function readSse(
+  response: Response,
+  onEvent?: (event: UiEvent) => Promise<void> | void,
+): Promise<UiEvent[]> {
+  expect(response.status).toBe(200);
+  if (!response.body) throw new Error('Response had no body');
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  const events: UiEvent[] = [];
+
+  const handlePart = async (part: string) => {
+    for (const rawLine of part.split('\n')) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const json = line.slice(5).trim();
+      if (!json) continue;
+      const event = JSON.parse(json) as UiEvent;
+      events.push(event);
+      if (onEvent) await onEvent(event);
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const parts = buffer.split('\n\n');
+    buffer = parts.pop() ?? '';
+    for (const part of parts) await handlePart(part);
+  }
+  if (buffer.trim()) await handlePart(buffer);
+  return events;
+}
+
+async function createSession(baseUrl: string): Promise<{
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}> {
+  const response = await fetch(`${baseUrl}/sessions`, { method: 'POST' });
+  expect(response.status).toBe(201);
+  return (await response.json()) as {
+    id: string;
+    title: string;
+    created_at: string;
+    updated_at: string;
+  };
+}
+
+async function postChat(
+  baseUrl: string,
+  sessionId: string,
+  prompt: string,
+  onEvent?: (event: UiEvent) => Promise<void> | void,
+): Promise<UiEvent[]> {
+  const response = await fetch(`${baseUrl}/sessions/${sessionId}/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ prompt }),
+  });
+  return readSse(response, onEvent);
+}
+
+async function json<T = any>(response: Response): Promise<T> {
+  return (await response.json()) as T;
+}
+
+describe('session API', () => {
+  it('creates, lists, titles, loads, and deletes sessions with persisted events', async () => {
+    const { baseUrl, close } = await startServer([{ content: 'Hello there.' }]);
+    const first = await createSession(baseUrl);
+    expect(first.title).toBe('');
+    expect(first.id).toMatch(/^[0-9a-f-]{36}$/);
+
+    await sleep(5);
+    const second = await createSession(baseUrl);
+
+    const events = await postChat(
+      baseUrl,
+      first.id,
+      '  Please   fix the bug in the parser and add tests for it  ',
+    );
+    expect(events.map((event) => event.type)).toEqual([
+      'user_message',
+      'usage',
+      'assistant_text',
+      'done',
+    ]);
+    expect(events[0]).toEqual({
+      type: 'user_message',
+      text: 'Please   fix the bug in the parser and add tests for it',
+    });
+
+    const list = await fetch(`${baseUrl}/sessions`);
+    expect(list.status).toBe(200);
+    const sessions = await json<Array<Record<string, unknown>>>(list);
+    expect(sessions.map((session) => session.id)).toEqual([first.id, second.id]);
+    expect(sessions[0]).toEqual({
+      id: first.id,
+      title: deriveSessionTitle('Please fix the bug in the parser and add tests for it'),
+      updated_at: expect.any(String),
+    });
+    expect(sessions[0]!.title.length).toBeLessThanOrEqual(40);
+    expect(sessions[0]!.title.startsWith('Please fix the bug in the parser')).toBe(true);
+    expect(sessions[0]).not.toHaveProperty('created_at');
+
+    const detailResponse = await fetch(`${baseUrl}/sessions/${first.id}`);
+    expect(detailResponse.status).toBe(200);
+    const detail = await json<Record<string, any>>(detailResponse);
+    expect(detail).toMatchObject({
+      id: first.id,
+      title: sessions[0]!.title,
+      created_at: first.created_at,
+    });
+    expect(detail.events).toEqual(events);
+
+    const deleted = await fetch(`${baseUrl}/sessions/${first.id}`, { method: 'DELETE' });
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toEqual({ ok: true });
+
+    expect((await fetch(`${baseUrl}/sessions/${first.id}`)).status).toBe(404);
+    expect((await fetch(`${baseUrl}/sessions/${first.id}`, { method: 'DELETE' })).status).toBe(404);
+    expect(await json(await fetch(`${baseUrl}/sessions`))).toEqual([
+      { id: second.id, title: '', updated_at: second.updated_at },
+    ]);
+
+    await close();
+    const inspect = openDatabase(dbPath);
+    try {
+      expect(inspect.getSession(first.id)).toBeUndefined();
+      expect(inspect.countEvents(first.id)).toBe(0);
+      expect(inspect.countMessages(first.id)).toBe(0);
+    } finally {
+      inspect.close();
+    }
+  });
+
+  it('trims a long title to about 40 characters', () => {
+    const title = deriveSessionTitle(
+      '12345678901234567890123456789012345678901234567890',
+    );
+    expect(title).toBe('123456789012345678901234567890123456789…');
+    expect(title.length).toBe(40);
+    expect(deriveSessionTitle('short   title')).toBe('short title');
+  });
+
+  it('resumes a session after a server restart with earlier tool calls and results', async () => {
+    const first = await startServer([
+      { tool_calls: [{ name: 'list_dir', arguments: { path: '.' } }] },
+      { content: 'I listed the files.' },
+    ]);
+    const session = await createSession(first.baseUrl);
+    const firstEvents = await postChat(first.baseUrl, session.id, 'List the files');
+    expect(firstEvents.some((event) => event.type === 'tool_result')).toBe(true);
+    await first.close();
+
+    const second = await startServer([{ content: 'You have hello.ts.' }]);
+    const secondEvents = await postChat(
+      second.baseUrl,
+      session.id,
+      'What files are there?',
+    );
+    expect(secondEvents.map((event) => event.type)).toContain('assistant_text');
+    expect(second.client.requests).toHaveLength(1);
+    const messages = second.client.requests[0]!.messages!;
+    expect(messages.map((message) => message.role)).toEqual([
+      'system',
+      'user',
+      'assistant',
+      'tool',
+      'assistant',
+      'user',
+    ]);
+    expect(messages[1]).toMatchObject({ role: 'user', content: 'List the files' });
+    expect(messages[2]!.tool_calls?.[0]?.function.name).toBe('list_dir');
+    expect(messages[3]).toMatchObject({ role: 'tool', tool_name: 'list_dir' });
+    expect(messages[3]!.content).toContain('hello.ts');
+    expect(messages[4]).toMatchObject({
+      role: 'assistant',
+      content: 'I listed the files.',
+    });
+    expect(messages[5]).toMatchObject({
+      role: 'user',
+      content: 'What files are there?',
+    });
+
+    const detail = await json<Record<string, any>>(
+      await fetch(`${second.baseUrl}/sessions/${session.id}`),
+    );
+    expect(detail.title).toBe('List the files');
+    expect(detail.events.filter((event: UiEvent) => event.type === 'user_message')).toEqual([
+      { type: 'user_message', text: 'List the files' },
+      { type: 'user_message', text: 'What files are there?' },
+    ]);
+    expect(detail.events.filter((event: UiEvent) => event.type === 'assistant_text')).toEqual([
+      { type: 'assistant_text', text: 'I listed the files.' },
+      { type: 'assistant_text', text: 'You have hello.ts.' },
+    ]);
+  });
+
+  it('rejects concurrent runs with 409 both per session and globally', async () => {
+    const gate = deferred<void>();
+    const started = deferred<void>();
+    const { baseUrl, client } = await startServer(
+      [{ content: 'First done.' }, { content: 'Second done.' }],
+      {
+        waitBeforeFirstResponse: gate.promise,
+        onChat: (_request, index) => {
+          if (index === 0) started.resolve();
+        },
+      },
+    );
+    const firstSession = await createSession(baseUrl);
+    const secondSession = await createSession(baseUrl);
+
+    const firstResponsePromise = fetch(`${baseUrl}/sessions/${firstSession.id}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Start a long run' }),
+    });
+    await started.promise;
+
+    const sameSession = await fetch(`${baseUrl}/sessions/${firstSession.id}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Overlap same session' }),
+    });
+    expect(sameSession.status).toBe(409);
+
+    const otherSession = await fetch(`${baseUrl}/sessions/${secondSession.id}/chat`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt: 'Overlap other session' }),
+    });
+    expect(otherSession.status).toBe(409);
+
+    gate.resolve();
+    const firstEvents = await readSse(await firstResponsePromise);
+    expect(firstEvents.at(-1)).toEqual({ type: 'done' });
+    expect(client.requests).toHaveLength(1);
+
+    const secondEvents = await postChat(baseUrl, secondSession.id, 'Now run this one');
+    expect(secondEvents.some((event) => event.type === 'assistant_text')).toBe(true);
+    expect(client.requests).toHaveLength(2);
+  });
+
+  it('keeps allow_always in memory per session, resets on reopen, and uses unique request ids', async () => {
+    const writeTurn = (file: string): ScriptItem[] => [
+      { tool_calls: [{ name: 'write_file', arguments: { path: file, content: 'x' } }] },
+      { content: `Wrote ${file}.` },
+    ];
+    const { baseUrl } = await startServer([
+      ...writeTurn('a.txt'),
+      ...writeTurn('b.txt'),
+      ...writeTurn('c.txt'),
+      ...writeTurn('d.txt'),
+    ]);
+    const first = await createSession(baseUrl);
+    const permissionIds: string[] = [];
+
+    const approveAll = async (decision: 'allow_once' | 'allow_always') => {
+      return async (event: UiEvent) => {
+        if (event.type !== 'permission_request') return;
+        permissionIds.push(event.id);
+        const response = await fetch(`${baseUrl}/approve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: event.id, decision }),
+        });
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ ok: true });
+      };
+    };
+
+    const run1 = await postChat(baseUrl, first.id, 'Write a.txt', await approveAll('allow_always'));
+    expect(permissionIds).toHaveLength(1);
+    expect(run1.some((event) => event.type === 'permission_request')).toBe(true);
+
+    // Same open session: allow_always suppresses the next prompt.
+    const run2 = await postChat(baseUrl, first.id, 'Write b.txt');
+    expect(permissionIds).toHaveLength(1);
+    expect(run2.some((event) => event.type === 'permission_request')).toBe(false);
+    const result2 = run2.find((event) => event.type === 'tool_result');
+    expect(result2).toMatchObject({ type: 'tool_result', ok: true });
+
+    // GET reopens the session, resetting in-memory permissions and showing history.
+    const reopened = await json<Record<string, any>>(
+      await fetch(`${baseUrl}/sessions/${first.id}`),
+    );
+    expect(
+      reopened.events.some(
+        (event: UiEvent) =>
+          event.type === 'permission_decision' && event.decision === 'allow_always',
+      ),
+    ).toBe(true);
+
+    const run3 = await postChat(baseUrl, first.id, 'Write c.txt', await approveAll('allow_once'));
+    expect(permissionIds).toHaveLength(2);
+    expect(run3.some((event) => event.type === 'permission_request')).toBe(true);
+
+    const second = await createSession(baseUrl);
+    await postChat(baseUrl, second.id, 'Write d.txt', await approveAll('deny'));
+    expect(permissionIds).toHaveLength(3);
+    expect(new Set(permissionIds).size).toBe(3);
+
+    // The denied decision is persisted with its event id for history replay.
+    const secondDetail = await json<Record<string, any>>(
+      await fetch(`${baseUrl}/sessions/${second.id}`),
+    );
+    expect(
+      secondDetail.events.find((event: UiEvent) => event.type === 'permission_decision'),
+    ).toEqual({
+      type: 'permission_decision',
+      id: permissionIds[2],
+      decision: 'deny',
+    });
+  });
+
+  it('does not persist allow_always across a server restart', async () => {
+    const writeTurn: ScriptItem[] = [
+      { tool_calls: [{ name: 'write_file', arguments: { path: 'restart.txt', content: 'x' } }] },
+      { content: 'Done.' },
+    ];
+    const first = await startServer([...writeTurn, ...writeTurn]);
+    const session = await createSession(first.baseUrl);
+    const permissionIds: string[] = [];
+    const approveAlways = (baseUrl: string) => async (event: UiEvent) => {
+      if (event.type !== 'permission_request') return;
+      permissionIds.push(event.id);
+      const response = await fetch(`${baseUrl}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: event.id, decision: 'allow_always' }),
+      });
+      expect(response.status).toBe(200);
+    };
+    await postChat(
+      first.baseUrl,
+      session.id,
+      'Write restart.txt',
+      approveAlways(first.baseUrl),
+    );
+    expect(permissionIds).toHaveLength(1);
+    await first.close();
+
+    const second = await startServer([...writeTurn, ...writeTurn]);
+    await postChat(
+      second.baseUrl,
+      session.id,
+      'Write restart.txt again',
+      approveAlways(second.baseUrl),
+    );
+    expect(permissionIds).toHaveLength(2);
+    expect(new Set(permissionIds).size).toBe(2);
+  });
+
+  it('repairs interrupted runs at server startup and when loading a session', async () => {
+    const seed = openDatabase(dbPath);
+    let brokenId = '';
+    try {
+      const broken = seed.createSession('Broken');
+      brokenId = broken.id;
+      seed.appendStep(broken.id, {
+        events: [
+          { type: 'user_message', text: 'Write it' },
+          { type: 'tool_start', id: 'call_seed', name: 'write_file', args: { path: 'x' } },
+        ],
+        messages: [
+          { role: 'system', content: 'system' },
+          { role: 'user', content: 'Write it' },
+          {
+            role: 'assistant',
+            content: '',
+            tool_calls: [{ function: { name: 'write_file', arguments: { path: 'x' } } }],
+          },
+        ],
+      });
+    } finally {
+      seed.close();
+    }
+
+    const { baseUrl } = await startServer([]);
+    const probe = openDatabase(dbPath);
+    try {
+      expect(probe.listEvents(brokenId).at(-1)).toEqual({
+        type: 'tool_result',
+        id: 'call_seed',
+        ok: false,
+        output: INTERRUPTED_TOOL_OUTPUT,
+        interrupted: true,
+      });
+      expect(probe.listMessages(brokenId).at(-1)).toEqual({
+        role: 'tool',
+        tool_name: 'write_file',
+        content: INTERRUPTED_TOOL_OUTPUT,
+      });
+    } finally {
+      probe.close();
+    }
+
+    const loaded = await json<Record<string, any>>(
+      await fetch(`${baseUrl}/sessions/${brokenId}`),
+    );
+    expect(loaded.events.at(-1)).toMatchObject({
+      type: 'tool_result',
+      interrupted: true,
+    });
+
+    // A session that becomes interrupted while the server is running is fixed
+    // when it is next loaded.
+    const created = await createSession(baseUrl);
+    const writer = openDatabase(dbPath);
+    try {
+      writer.appendStep(created.id, {
+        events: [
+          { type: 'user_message', text: 'Load repair' },
+          { type: 'tool_start', id: 'call_load', name: 'list_dir', args: { path: '.' } },
+        ],
+        messages: [
+          { role: 'system', content: 'system' },
+          { role: 'user', content: 'Load repair' },
+          {
+            role: 'assistant',
+            content: '',
+            tool_calls: [{ function: { name: 'list_dir', arguments: { path: '.' } } }],
+          },
+        ],
+      });
+    } finally {
+      writer.close();
+    }
+    const repaired = await json<Record<string, any>>(
+      await fetch(`${baseUrl}/sessions/${created.id}`),
+    );
+    expect(repaired.events.at(-1)).toEqual({
+      type: 'tool_result',
+      id: 'call_load',
+      ok: false,
+      output: INTERRUPTED_TOOL_OUTPUT,
+      interrupted: true,
+    });
+  });
+
+  it('validates requests and rejects unknown sessions', async () => {
+    const { baseUrl } = await startServer([]);
+    const missing = await fetch(`${baseUrl}/sessions`, { method: 'POST' });
+    expect(missing.status).toBe(201);
+    const created = await missing.json();
+
+    expect((await fetch(`${baseUrl}/sessions/nope`)).status).toBe(404);
+    expect(
+      (
+        await fetch(`${baseUrl}/sessions/nope/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: 'hi' }),
+        })
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await fetch(`${baseUrl}/sessions/${created.id}/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt: '   ' }),
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await fetch(`${baseUrl}/approve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: 'unknown', decision: 'deny' }),
+        })
+      ).status,
+    ).toBe(404);
+  });
+});

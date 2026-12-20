@@ -2,13 +2,34 @@ import * as fs from 'node:fs/promises';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { Ollama, type Message } from 'ollama';
-import { Agent, SYSTEM_PROMPT } from './agent.js';
+import { Ollama } from 'ollama';
+import { Agent, type ChatClient } from './agent.js';
+import { openDatabase, type ChiefDatabase } from './db.js';
 import type { PermissionDecision } from './events.js';
+import { PermissionManager } from './permissions.js';
+import { repairAllSessions, repairInterruptedSession } from './sessions.js';
 import { defaultWorkspaceRoot, listWorkspaceFiles } from './tools.js';
 
 const DEFAULT_PORT = 8787;
 const MAX_BODY_BYTES = 1_048_576;
+const TITLE_MAX_LENGTH = 40;
+
+export interface ChiefServerOptions {
+  port?: number;
+  workspaceRoot?: string;
+  uiDir?: string;
+  dbPath?: string;
+  db?: ChiefDatabase;
+  client?: ChatClient;
+  model?: string;
+  think?: boolean;
+}
+
+export function deriveSessionTitle(prompt: string, maxLength = TITLE_MAX_LENGTH): string {
+  const cleaned = prompt.replace(/\s+/g, ' ').trim();
+  if (cleaned.length <= maxLength) return cleaned;
+  return `${cleaned.slice(0, maxLength - 1).trimEnd()}…`;
+}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -57,6 +78,14 @@ async function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
 function sendSse(res: http.ServerResponse, data: unknown): void {
   if (res.writableEnded || res.destroyed) return;
   res.write(`data: ${JSON.stringify(data)}\n\n`);
+}
+
+function decodeSegment(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
 }
 
 async function listOllamaModels(ollama: Ollama, fallbackModel: string): Promise<string[]> {
@@ -116,22 +145,39 @@ async function serveStatic(res: http.ServerResponse, uiDir: string, pathname: st
   }
 }
 
-export function createChiefServer(options?: {
-  port?: number;
-  workspaceRoot?: string;
-  uiDir?: string;
-}): http.Server {
+export function createChiefServer(options?: ChiefServerOptions): http.Server {
   const workspaceRoot = path.resolve(options?.workspaceRoot ?? defaultWorkspaceRoot());
   const projectRoot = process.cwd();
   const uiDir = path.resolve(options?.uiDir ?? path.join(projectRoot, 'dist', 'ui'));
+  const ownsDatabase = !options?.db;
+  const db = options?.db ?? openDatabase(options?.dbPath);
   const ollama = new Ollama();
-  const agent = new Agent({ workspaceRoot, client: ollama });
+  const client = options?.client ?? ollama;
+  const baseAgent = new Agent({ workspaceRoot, client });
 
-  let history: Message[] = [{ role: 'system', content: SYSTEM_PROMPT }];
-  let currentModel = agent.model;
-  let currentThink = agent.think;
-  let activeRun: AbortController | null = null;
+  // Repair any sessions left mid-run before accepting requests.
+  repairAllSessions(db);
+
+  let currentModel = options?.model?.trim() || baseAgent.model;
+  let currentThink = options?.think ?? baseAgent.think;
   let totalTokens = 0;
+  let activeRun: {
+    sessionId: string;
+    controller: AbortController;
+    permissions: PermissionManager;
+  } | null = null;
+
+  // "Always allow" is session-scoped and only lives in memory. Reopening a
+  // session via GET /sessions/:id clears it so the next run prompts again.
+  const sessionPermissions = new Map<string, PermissionManager>();
+  const getSessionPermissions = (sessionId: string): PermissionManager => {
+    let permissions = sessionPermissions.get(sessionId);
+    if (!permissions) {
+      permissions = new PermissionManager();
+      sessionPermissions.set(sessionId, permissions);
+    }
+    return permissions;
+  };
 
   const server = http.createServer(async (req, res) => {
     const method = req.method ?? 'GET';
@@ -167,12 +213,25 @@ export function createChiefServer(options?: {
           sendJson(res, 400, { error: 'Missing path parameter.' });
           return;
         }
-        const outcome = await agent.tools.execute('read_file', { path: filePath });
+        const outcome = await baseAgent.tools.execute('read_file', { path: filePath });
         if (!outcome.ok) {
           sendJson(res, 404, { error: outcome.output });
           return;
         }
         sendJson(res, 200, { path: filePath, content: outcome.output });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/sessions') {
+        sendJson(res, 200, db.listSessions());
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/sessions') {
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const title = typeof body.title === 'string' ? body.title.trim() : '';
+        const session = db.createSession(title);
+        sendJson(res, 201, session);
         return;
       }
 
@@ -186,8 +245,8 @@ export function createChiefServer(options?: {
           return;
         }
 
-        const resolved = agent.permissions.decide(id, decision);
-        if (!resolved) {
+        const permissions = activeRun?.permissions;
+        if (!permissions || !permissions.decide(id, decision)) {
           sendJson(res, 404, { error: 'Permission request is no longer pending.' });
           return;
         }
@@ -198,8 +257,8 @@ export function createChiefServer(options?: {
 
       if (method === 'POST' && pathname === '/stop') {
         if (activeRun) {
-          activeRun.abort();
-          agent.permissions.cancelAll();
+          activeRun.controller.abort();
+          activeRun.permissions.cancelAll();
           sendJson(res, 200, { ok: true, stopped: true });
         } else {
           sendJson(res, 200, { ok: true, stopped: false });
@@ -207,22 +266,26 @@ export function createChiefServer(options?: {
         return;
       }
 
-      if (method === 'POST' && pathname === '/reset') {
-        if (activeRun) {
-          activeRun.abort();
-          agent.permissions.cancelAll();
-          activeRun = null;
+      const sessionChatMatch = pathname.match(/^\/sessions\/([^/]+)\/chat$/);
+      if (method === 'POST' && sessionChatMatch) {
+        const sessionId = decodeSegment(sessionChatMatch[1]!);
+        if (!sessionId) {
+          sendJson(res, 400, { error: 'Invalid session id.' });
+          return;
         }
-        history = [{ role: 'system', content: SYSTEM_PROMPT }];
-        agent.permissions.reset();
-        totalTokens = 0;
-        sendJson(res, 200, { ok: true });
-        return;
-      }
-
-      if (method === 'POST' && pathname === '/chat') {
         if (activeRun) {
-          sendJson(res, 409, { error: 'Another run is already in progress.' });
+          sendJson(res, 409, {
+            error:
+              activeRun.sessionId === sessionId
+                ? 'A run is already in progress for this session.'
+                : 'Another run is already in progress.',
+          });
+          return;
+        }
+
+        const session = db.getSession(sessionId);
+        if (!session) {
+          sendJson(res, 404, { error: 'Session not found.' });
           return;
         }
 
@@ -241,14 +304,16 @@ export function createChiefServer(options?: {
         }
 
         const attachments = Array.isArray(body.attachments)
-          ? body.attachments.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+          ? body.attachments.filter(
+              (item): item is string => typeof item === 'string' && item.trim() !== '',
+            )
           : [];
 
         let agentPrompt = rawPrompt;
         if (attachments.length > 0) {
           const blocks: string[] = [];
           for (const relPath of attachments.slice(0, 10)) {
-            const result = await agent.tools.execute('read_file', { path: relPath });
+            const result = await baseAgent.tools.execute('read_file', { path: relPath });
             if (result.ok) {
               blocks.push(`<file path="${relPath}">\n${result.output}\n</file>`);
             }
@@ -256,6 +321,10 @@ export function createChiefServer(options?: {
           if (blocks.length > 0) {
             agentPrompt = `${rawPrompt}\n\nAttached workspace context:\n${blocks.join('\n\n')}`;
           }
+        }
+
+        if (session.title.trim() === '') {
+          db.updateSessionTitle(sessionId, deriveSessionTitle(rawPrompt));
         }
 
         res.writeHead(200, {
@@ -267,20 +336,24 @@ export function createChiefServer(options?: {
         res.flushHeaders?.();
 
         const controller = new AbortController();
-        activeRun = controller;
+        const permissions = getSessionPermissions(sessionId);
+        const runAgent = new Agent({ workspaceRoot, client, permissions });
+        activeRun = { sessionId, controller, permissions };
+        totalTokens = 0;
 
         const onClose = () => {
-          if (!res.writableEnded && activeRun === controller) {
+          if (!res.writableEnded && activeRun?.controller === controller) {
             controller.abort();
-            agent.permissions.cancelAll();
+            permissions.cancelAll();
           }
         };
         res.on('close', onClose);
 
         try {
-          for await (const event of agent.run(agentPrompt, {
+          for await (const event of runAgent.run(agentPrompt, {
             signal: controller.signal,
-            history,
+            session: { db, sessionId },
+            displayPrompt: rawPrompt,
             model: currentModel,
             think: currentThink,
             onUsage: (usage) => {
@@ -293,11 +366,6 @@ export function createChiefServer(options?: {
               });
             },
           })) {
-            // Emit the clean user prompt text (without expanded attachment blocks)
-            if (event.type === 'user_message') {
-              sendSse(res, { type: 'user_message', text: rawPrompt });
-              continue;
-            }
             if (event.type === 'done' && controller.signal.aborted) {
               sendSse(res, { type: 'interrupted' });
               sendSse(res, event);
@@ -307,7 +375,7 @@ export function createChiefServer(options?: {
           }
         } finally {
           res.off('close', onClose);
-          if (activeRun === controller) {
+          if (activeRun?.controller === controller) {
             activeRun = null;
           }
           if (!res.writableEnded) {
@@ -315,6 +383,46 @@ export function createChiefServer(options?: {
           }
         }
         return;
+      }
+
+      const sessionMatch = pathname.match(/^\/sessions\/([^/]+)$/);
+      if (sessionMatch) {
+        const sessionId = decodeSegment(sessionMatch[1]!);
+        if (!sessionId) {
+          sendJson(res, 400, { error: 'Invalid session id.' });
+          return;
+        }
+
+        if (method === 'GET') {
+          const existing = db.getSession(sessionId);
+          if (!existing) {
+            sendJson(res, 404, { error: 'Session not found.' });
+            return;
+          }
+          if (activeRun?.sessionId !== sessionId) {
+            repairInterruptedSession(db, sessionId);
+            // Opening/reopening a session resets its in-memory permissions.
+            sessionPermissions.delete(sessionId);
+          }
+          const session = db.getSession(sessionId)!;
+          sendJson(res, 200, { ...session, events: db.listEvents(sessionId) });
+          return;
+        }
+
+        if (method === 'DELETE') {
+          if (activeRun?.sessionId === sessionId) {
+            sendJson(res, 409, { error: 'Cannot delete a session while a run is active.' });
+            return;
+          }
+          const deleted = db.deleteSession(sessionId);
+          sessionPermissions.delete(sessionId);
+          if (!deleted) {
+            sendJson(res, 404, { error: 'Session not found.' });
+            return;
+          }
+          sendJson(res, 200, { ok: true });
+          return;
+        }
       }
 
       if (method === 'GET' && (await serveStatic(res, uiDir, pathname))) {
@@ -333,6 +441,12 @@ export function createChiefServer(options?: {
       }
     }
   });
+
+  if (ownsDatabase) {
+    server.on('close', () => {
+      db.close();
+    });
+  }
 
   return server;
 }
