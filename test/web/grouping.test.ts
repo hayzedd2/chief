@@ -332,6 +332,7 @@ describe('groupLabel and toolDisplayName', () => {
     expect(toolDisplayName('read_file')).toBe('Read');
     expect(toolDisplayName('write_file')).toBe('Write');
     expect(toolDisplayName('edit_file')).toBe('Edit');
+    expect(toolDisplayName('delete_path')).toBe('Delete');
     expect(toolDisplayName('shell')).toBe('Shell');
     expect(toolDisplayName('web_fetch')).toBe('Web fetch');
     expect(toolDisplayName('')).toBe('Tool');

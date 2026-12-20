@@ -12,6 +12,7 @@ const TOOL_LABELS: Record<string, string> = {
   read_file: 'Read',
   write_file: 'Write',
   edit_file: 'Edit',
+  delete_path: 'Delete',
 };
 
 /** Short human name used in group summaries, e.g. read_file -> "Read". */

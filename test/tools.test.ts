@@ -20,12 +20,13 @@ afterEach(async () => {
 });
 
 describe('tool registry', () => {
-  it('exposes the four tools, permission flags, and Ollama tool schemas', () => {
-    expect(tools.names()).toEqual(['list_dir', 'read_file', 'write_file', 'edit_file']);
+  it('exposes the five tools, permission flags, and Ollama tool schemas', () => {
+    expect(tools.names()).toEqual(['list_dir', 'read_file', 'write_file', 'edit_file', 'delete_path']);
     expect(tools.get('list_dir')?.needsPermission({ path: '.' })).toBe(false);
     expect(tools.get('read_file')?.needsPermission({ path: 'a.ts' })).toBe(false);
     expect(tools.get('write_file')?.needsPermission({ path: 'a.ts', content: 'x' })).toBe(true);
     expect(tools.get('edit_file')?.needsPermission({ path: 'a.ts', old: 'a', new: 'b' })).toBe(true);
+    expect(tools.get('delete_path')?.needsPermission({ path: 'a.ts' })).toBe(true);
 
     const definitions = tools.toOllamaTools();
     expect(definitions.map((tool) => tool.function.name)).toEqual(tools.names());
@@ -349,12 +350,85 @@ describe('edit_file', () => {
   });
 });
 
+describe('delete_path', () => {
+  it('previews the path and explains that deletion is recursive and permanent', () => {
+    const preview = tools.get('delete_path')!.preview({ path: 'old-folder' });
+    expect(preview).toContain('Delete old-folder (recursively)');
+    expect(preview).toContain('permanently');
+  });
+
+  it('deletes files and directories recursively', async () => {
+    await writeFile(path.join(root, 'hello.ts'), 'hello');
+    await mkdir(path.join(root, 'old-folder', 'nested'), { recursive: true });
+    await writeFile(path.join(root, 'old-folder', 'a.txt'), 'a');
+    await writeFile(path.join(root, 'old-folder', 'nested', 'b.txt'), 'b');
+
+    const file = await tools.execute('delete_path', { path: 'hello.ts' });
+    expect(file).toEqual({ ok: true, output: 'Deleted hello.ts.' });
+    await expect(readFile(path.join(root, 'hello.ts'), 'utf8')).rejects.toThrow();
+
+    const directory = await tools.execute('delete_path', { path: 'old-folder' });
+    expect(directory).toEqual({
+      ok: true,
+      output: 'Deleted directory old-folder and its contents.',
+    });
+    expect(await tools.execute('list_dir', { path: '.' })).toEqual({
+      ok: true,
+      output: 'Directory is empty.',
+    });
+  });
+
+  it('unlinks an internal symlink without deleting its target', async () => {
+    await writeFile(path.join(root, 'hello.ts'), 'keep me');
+    await symlink('hello.ts', path.join(root, 'alias.ts'));
+
+    const result = await tools.execute('delete_path', { path: 'alias.ts' });
+    expect(result.ok).toBe(true);
+    expect(await readFile(path.join(root, 'hello.ts'), 'utf8')).toBe('keep me');
+    expect((await tools.execute('list_dir', { path: '.' })).output).toBe('hello.ts');
+  });
+
+  it('refuses to delete the workspace root, missing paths, and paths outside the workspace', async () => {
+    await writeFile(path.join(root, 'hello.ts'), 'hello');
+    await writeFile(path.join(outside, 'secret.txt'), 'untouched');
+    await symlink(outside, path.join(root, 'escape'));
+
+    for (const rootPath of ['.', './']) {
+      const result = await tools.execute('delete_path', { path: rootPath });
+      expect(result.ok, rootPath).toBe(false);
+      expect(result.output).toContain('workspace root');
+    }
+    expect(await readFile(path.join(root, 'hello.ts'), 'utf8')).toBe('hello');
+
+    const missing = await tools.execute('delete_path', { path: 'missing' });
+    expect(missing).toEqual({ ok: false, output: 'Path not found: missing' });
+
+    const traversal = await tools.execute('delete_path', {
+      path: `../${path.basename(outside)}/secret.txt`,
+    });
+    expect(traversal.ok).toBe(false);
+    expect(traversal.output).toContain('outside the workspace');
+
+    const absolute = await tools.execute('delete_path', {
+      path: path.join(outside, 'secret.txt'),
+    });
+    expect(absolute.ok).toBe(false);
+    expect(absolute.output).toContain('outside the workspace');
+
+    const symlinked = await tools.execute('delete_path', { path: 'escape' });
+    expect(symlinked.ok).toBe(false);
+    expect(symlinked.output).toMatch(/symlink|outside the workspace/);
+    expect(await readFile(path.join(outside, 'secret.txt'), 'utf8')).toBe('untouched');
+  });
+});
+
 describe('argument validation', () => {
   const badCases: Array<[string, unknown]> = [
     ['list_dir', { path: 42 }],
     ['read_file', {}],
     ['write_file', { path: 'hello.ts' }],
     ['edit_file', { path: 'hello.ts', old: '', new: 'x' }],
+    ['delete_path', { path: 42 }],
   ];
 
   it.each(badCases)('returns an example call for invalid %s arguments', async (name, args) => {

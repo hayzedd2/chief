@@ -183,6 +183,7 @@ describe('Agent configuration', () => {
       'read_file',
       'write_file',
       'edit_file',
+      'delete_path',
     ]);
 
     const messages = request.messages!;

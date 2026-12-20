@@ -364,7 +364,9 @@ export function useChat(): ChatController {
 
             if (
               event.type === 'tool_start' &&
-              (event.name === 'write_file' || event.name === 'edit_file')
+              (event.name === 'write_file' ||
+                event.name === 'edit_file' ||
+                event.name === 'delete_path')
             ) {
               sawFileChange = true;
             }

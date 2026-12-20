@@ -148,6 +148,13 @@ function previewEdit(args: { path: string; old: string; new: string }): string {
   );
 }
 
+function previewDelete(args: { path: string }): string {
+  return [
+    `Delete ${args.path} (recursively)`,
+    'This permanently removes the file or directory and everything inside it.',
+  ].join('\n');
+}
+
 function countOccurrences(haystack: string, needle: string): number {
   let count = 0;
   let index = 0;
@@ -196,6 +203,10 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
     path: relativePath('File to edit.'),
     old: z.string().min(1).describe('Exact text to replace; must occur once in the file.'),
     new: z.string().describe('Replacement text.'),
+  });
+
+  const deletePathSchema = z.object({
+    path: relativePath('File or directory to delete.'),
   });
 
   const tools: ToolDef[] = [
@@ -323,6 +334,52 @@ export function createToolRegistry(workspaceRoot: string): ToolRegistry {
           return ok(`Edited ${args.path} (replaced 1 match).`);
         } catch (error) {
           return fail(`Could not edit "${args.path}": ${errorMessage(error)}`);
+        }
+      },
+    },
+    {
+      name: 'delete_path',
+      description:
+        'Permanently delete a file or a directory and everything inside it from ./workspace. Use a path like "old-folder" or "hello.ts", not "workspace/old-folder".',
+      schema: deletePathSchema,
+      example: 'delete_path({"path":"old-folder"})',
+      needsPermission: () => true,
+      preview: previewDelete,
+      run: async (args: z.infer<typeof deletePathSchema>): Promise<ToolOutcome> => {
+        try {
+          const safe = await resolveInsideWorkspace(root, args.path);
+          if (!safe.ok) return { ok: false, output: safe.output };
+
+          const rootReal = await ensureRoot(root);
+          const candidate = path.resolve(rootReal, args.path);
+          if (candidate === rootReal || safe.target === rootReal) {
+            return fail('Refusing to delete the workspace root.');
+          }
+          if (!isInside(rootReal, candidate)) {
+            return fail(`Access denied: path is outside the workspace: ${args.path}`);
+          }
+
+          let stat;
+          try {
+            stat = await fs.lstat(candidate);
+          } catch (error) {
+            if (errorCode(error) === 'ENOENT') return fail(`Path not found: ${args.path}`);
+            throw error;
+          }
+
+          // Delete the workspace entry itself (so an internal symlink is unlinked
+          // rather than deleting its target); resolveInsideWorkspace above already
+          // rejected symlinks that escape the workspace.
+          await fs.rm(candidate, { recursive: true, force: false });
+          return ok(
+            stat.isDirectory()
+              ? `Deleted directory ${args.path} and its contents.`
+              : `Deleted ${args.path}.`,
+          );
+        } catch (error) {
+          const code = errorCode(error);
+          if (code === 'ENOENT') return fail(`Path not found: ${args.path}`);
+          return fail(`Could not delete "${args.path}": ${errorMessage(error)}`);
         }
       },
     },

@@ -1,4 +1,4 @@
-import { File, FilePlus2, Folder, Link2 } from 'lucide-react';
+import { File, FilePlus2, Folder, Link2, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { CodeBlock } from '@/components/CodeBlock';
 import { DiffBlock } from '@/components/DiffBlock';
@@ -142,6 +142,22 @@ function EditFileResult({ call }: ToolRendererProps) {
   );
 }
 
+function DeletePathResult({ call }: ToolRendererProps) {
+  const path = stringArg(call.args, 'path') ?? 'path';
+
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-center gap-2 font-mono text-xs">
+        <Trash2 className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <span className="min-w-0 break-all text-foreground">{path}</span>
+      </div>
+      {call.result?.output ? (
+        <p className="text-xs text-muted-foreground">{call.result.output}</p>
+      ) : null}
+    </div>
+  );
+}
+
 function GenericResult({ call }: ToolRendererProps) {
   return (
     <pre className="scrollbar-subtle rounded-md border border-border bg-[#171717] p-3 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap">
@@ -206,6 +222,9 @@ export const toolRenderers: Record<string, ToolRenderer> = {
       if (oldText === undefined || newText === undefined) return genericLong(call);
       return countDiffRows(buildUnifiedDiff(oldText, newText)) > 24;
     },
+  },
+  delete_path: {
+    Result: DeletePathResult,
   },
 };
 
