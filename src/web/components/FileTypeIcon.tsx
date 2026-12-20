@@ -43,6 +43,21 @@ export function FileTypeIcon({ path, className }: { path: string; className?: st
     );
   }
 
+  // Go badge
+  if (lower.endsWith('.go')) {
+    return (
+      <span
+        className={cn(
+          'inline-flex size-4 shrink-0 items-center justify-center rounded-[3px] bg-[#00add8] text-[8.5px] font-bold leading-none tracking-tighter text-[#062f38]',
+          className,
+        )}
+        aria-hidden="true"
+      >
+        GO
+      </span>
+    );
+  }
+
   // TypeScript badge
   if (lower.endsWith('.ts') || lower.endsWith('.mts') || lower.endsWith('.cts')) {
     return (
