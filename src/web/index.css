@@ -249,6 +249,13 @@
   }
 }
 
+/* Global sharp-corner mode, toggled by SHOULD_ELEMENTS_HAVE_ROUNDED_BORDERS in src/web/lib/uiConfig.ts. */
+html[data-rounded='false'] *,
+html[data-rounded='false'] *::before,
+html[data-rounded='false'] *::after {
+  border-radius: 0;
+}
+
 @keyframes shimmer {
   from { background-position: 100% 0; }
   to   { background-position: 0% 0; }

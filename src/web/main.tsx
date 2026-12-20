@@ -5,7 +5,10 @@ import '@fontsource/inter/700.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { SHOULD_ELEMENTS_HAVE_ROUNDED_BORDERS } from './lib/uiConfig';
 import './index.css';
+
+document.documentElement.dataset.rounded = SHOULD_ELEMENTS_HAVE_ROUNDED_BORDERS ? 'true' : 'false';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
