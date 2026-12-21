@@ -41,16 +41,6 @@ export const SHELL_STOP_WAIT_MS = 5_000;
 /** How long finished shells stay visible to the UI for status notices. */
 export const SHELL_FINISHED_RETENTION_MS = 120_000;
 
-// Old pattern-detection constants retained until step 4 removes the helper code.
-/** @deprecated Use yield_ms / ready instead. */
-export const SHELL_DEFAULT_TIMEOUT_MS = 120_000;
-/** @deprecated Use yield_ms / ready instead. */
-export const SHELL_MAX_TIMEOUT_MS = 600_000;
-/** @deprecated Ready is now explicit. */
-export const SHELL_SERVER_START_TIMEOUT_MS = 12_000;
-/** @deprecated Ready is now explicit. */
-export const SHELL_SERVER_READY_SETTLE_MS = 250;
-
 export type ShellStatus = 'running' | 'finished' | 'failed' | 'stopped';
 export type ShellStopReason = 'manual' | 'timeout' | 'abort' | 'shutdown';
 
@@ -101,36 +91,6 @@ export interface OutputRead {
   /** Number of characters the reader missed because they were dropped. */
   droppedBefore: number;
   droppedChars: number;
-}
-
-const LONG_RUNNING_COMMANDS: RegExp[] = [
-  /(?:^|[;&|]\s*)(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview)(?:\s|$)/i,
-  /(?:^|[;&|]\s*)(?:npx\s+)?(?:vite|next\s+dev|nuxt\s+dev|astro\s+dev|remix\s+vite:dev|ng\s+serve|svelte-kit\s+dev)(?:\s|$)/i,
-  /(?:^|[;&|]\s*)(?:python3?|py)\s+-m\s+http\.server\b/i,
-  /(?:^|[;&|]\s*)(?:python3?|py)\s+manage\.py\s+runserver\b/i,
-  /(?:^|[;&|]\s*)(?:flask\s+run|uvicorn|gunicorn|fastapi\s+dev|rails\s+(?:server|s)|php\s+-S|hugo\s+server|jekyll\s+serve|tail\s+-f|docker(?:-compose|\s+compose)\s+up)(?:\s|$)/i,
-  /--watch\b/i,
-];
-
-const SERVER_READY_PATTERNS: RegExp[] = [
-  /\bLocal:\s+https?:\/\//i,
-  /\bNetwork:\s+https?:\/\//i,
-  /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?/i,
-  /\b(?:listening|running|serving|started|ready)\b[^\n]{0,48}\b(?:on|at)\b[^\n]{0,48}(?:https?:\/\/|localhost|port\s*\d+|\d{2,5})/i,
-  /\bServing HTTP on\b/i,
-  /\bUvicorn running on\b/i,
-  /\bcompiled successfully\b/i,
-  /\bwatching for file changes\b/i,
-];
-
-/** True when a command is commonly a server/watch process that should not block. */
-export function isLikelyLongRunningCommand(command: string): boolean {
-  return LONG_RUNNING_COMMANDS.some((pattern) => pattern.test(command));
-}
-
-/** True when command output looks like a server has started and is ready. */
-export function looksLikeServerReady(output: string): boolean {
-  return SERVER_READY_PATTERNS.some((pattern) => pattern.test(output));
 }
 
 /**
@@ -662,11 +622,6 @@ export class ManagedShell {
     this.detached = true;
   }
 
-  /** Backwards-compatible alias for markDetached. */
-  markBackground(): void {
-    this.markDetached();
-  }
-
   /** Stop the process group (and any leftover members); the first reason wins. */
   kill(reason: ShellStopReason): void {
     if (this.finalized) return;
@@ -758,12 +713,6 @@ export class ManagedShell {
       void this.exitPromise.then(() => finish(true));
       sawOutput();
     });
-  }
-
-  /** Combined kept output, capped for model/tool messages. */
-  formattedOutput(): string {
-    const cleaned = this.output.toString().replace(/\r?\n$/, '');
-    return formatModelOutput(cleaned, this.output.droppedChars);
   }
 
   info(): ShellInfo {

@@ -874,7 +874,7 @@ describe('session API', () => {
   it('tracks background shells per session and stops them through the HTTP API', async () => {
     const command = `node -e "console.log('Local: http://localhost:4321/'); setInterval(() => {}, 1000)"`;
     const { baseUrl } = await startServer([
-      { tool_calls: [{ name: 'shell', arguments: { command, timeout_ms: 30000 } }] },
+      { tool_calls: [{ name: 'shell', arguments: { command } }] },
       { content: 'The dev server is running at http://localhost:4321.' },
     ]);
     const session = await createSession(baseUrl);
