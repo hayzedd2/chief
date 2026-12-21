@@ -7,7 +7,6 @@ import {
   Agent,
   DENIED_MESSAGE,
   KEEP_ALIVE,
-  MAX_ITERATIONS,
   NUM_CTX,
   TEMPERATURE,
   buildSystemPrompt,
@@ -203,7 +202,6 @@ describe('Agent configuration', () => {
     expect(messages[0]?.content).not.toContain('./workspace');
     expect(messages[1]).toEqual({ role: 'user', content: 'Do the thing' });
     expect(buildSystemPrompt()).toContain('relative to the project root');
-    expect(MAX_ITERATIONS).toBe(10);
   });
 
   it('streams assistant text deltas before the final assistant message', async () => {
@@ -586,23 +584,17 @@ describe('Agent guards and session log', () => {
     expect(events.at(-1)).toEqual({ type: 'done' });
   });
 
-  it('stops after the iteration limit without a final answer', async () => {
-    const { agent, client } = makeAgent(
-      [
-        { tool_calls: [{ name: 'list_dir', arguments: { path: '.' } }] },
-        { tool_calls: [{ name: 'read_file', arguments: { path: 'hello.ts' } }] },
-        { content: 'Too late.' },
-      ],
-      { maxIterations: 2 },
-    );
-
-    const events = await collect(agent, 'Never finish');
-    expect(events.at(-2)).toMatchObject({
-      type: 'error',
-      message: expect.stringContaining('2 iterations'),
-    });
+  it('continues beyond ten iterations until the model finishes', async () => {
+    const { agent, client } = makeAgent([
+      ...Array.from({ length: 12 }, (_, index) => ({
+        tool_calls: [{ name: 'list_dir', arguments: { path: `missing-${index}` } }],
+      })),
+      { content: 'Finished.' },
+    ]);
+    const events = await collect(agent, 'Keep working');
+    expect(events.at(-2)).toEqual({ type: 'assistant_text', text: 'Finished.' });
     expect(events.at(-1)).toEqual({ type: 'done' });
-    expect(client.requests).toHaveLength(2);
+    expect(client.requests).toHaveLength(13);
   });
 
   it('keeps thinking out of assistant_text and logs it in the session file', async () => {

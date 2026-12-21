@@ -20,7 +20,6 @@ import {
 } from './tools.js';
 
 export const DEFAULT_MODEL = 'qwen3.5:4b';
-export const MAX_ITERATIONS = 10;
 export const NUM_CTX = 16_384;
 export const TEMPERATURE = 0.2;
 /** Keep the model loaded between requests so the next reply does not wait for a cold start. */
@@ -94,7 +93,6 @@ export interface AgentOptions {
   client?: ChatClient;
   think?: boolean;
   logDir?: string;
-  maxIterations?: number;
   shells?: ShellManager;
 }
 
@@ -160,7 +158,6 @@ export class Agent {
   readonly tools: ToolRegistry;
   readonly permissions: PermissionManager;
   readonly think: boolean;
-  readonly maxIterations: number;
   readonly sessionLogPath: string;
 
   private readonly client: ChatClient;
@@ -169,7 +166,6 @@ export class Agent {
     this.model =
       options.model?.trim() || process.env.OLLAMA_MODEL?.trim() || DEFAULT_MODEL;
     this.think = options.think ?? readThinkFlag(process.env.CHIEF_THINK);
-    this.maxIterations = options.maxIterations ?? MAX_ITERATIONS;
     this.projectRoot = path.resolve(options.projectRoot ?? defaultProjectRoot());
     this.tools = createToolRegistry(this.projectRoot, { shells: options.shells });
     this.permissions = options.permissions ?? new PermissionManager();
@@ -258,7 +254,7 @@ export class Agent {
     let repeatCount = 0;
 
     try {
-      for (let iteration = 0; iteration < this.maxIterations; iteration += 1) {
+      for (let iteration = 0; ; iteration += 1) {
         if (signal?.aborted) {
           persistDone();
           yield { type: 'done' };
@@ -635,13 +631,6 @@ export class Agent {
         }
       }
 
-      const errorEvent: AgentEvent = {
-        type: 'error',
-        message: `Stopped after ${this.maxIterations} iterations without a final answer.`,
-      };
-      persist({ events: [errorEvent, { type: 'done' }] });
-      yield errorEvent;
-      yield { type: 'done' };
     } catch (error) {
       if (signal?.aborted) {
         persistDone();
