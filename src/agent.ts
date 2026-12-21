@@ -8,7 +8,7 @@ import { INTERRUPTED_TOOL_OUTPUT } from './events.js';
 import type { StepEntries, StoredMessage } from './db.js';
 import { PermissionManager } from './permissions.js';
 import { repairInterruptedSession, type SessionDatabase } from './sessions.js';
-import { buildProjectContext, defaultProjectRoot } from './project.js';
+import { defaultProjectRoot } from './project.js';
 import type { ShellManager } from './shells.js';
 import { logModelRequest, startDebugActivity, type DebugLog } from './debug.js';
 import { compactModelContext, estimateTokens, explicitlyWithoutTools } from './modelContext.js';
@@ -30,22 +30,18 @@ export function sharedModelOptions() {
 }
 export const DENIED_MESSAGE = 'User denied this action.';
 
-/** Build the system prompt for the selected project and its compact context snapshot. */
-export function buildSystemPrompt(projectRoot: string, projectContext = ''): string {
-  const name = path.basename(projectRoot) || projectRoot;
-  const lines = [
-    `You are Chief, a coding agent working on the project "${name}" at ${projectRoot}.`,
+/** Project contents are discovered through tools when the task needs them. */
+export function buildSystemPrompt(): string {
+  return [
+    'You are Chief, a helpful coding agent.',
+    'Answer general questions directly. For project tasks, inspect relevant files with tools before making assumptions.',
     'Tool paths are relative to the project root: use "src/index.ts" or "." for the root.',
-    'Inspect the project structure and relevant files before making assumptions; follow existing conventions; read a file before editing it; make small complete edits.',
+    'Follow existing conventions, read files before editing them, and make small complete edits.',
     'Use the shell tool to run commands such as tests, builds, git, or dev servers when needed. Commands start in the project root and require user permission. If a command is still running after yield_ms you get status "running" and a shell id: read more with shell_output or stop it with shell_stop. For servers, pass ready: { port } when you know the port, and report the URL or status from the output without waiting for the process to exit. Never use &, nohup, disown, or setsid; backgrounding is automatic. Never claim a command succeeded unless its tool result says it did.',
     'Use the tools to inspect, change, or delete files; never claim an action succeeded unless its tool result says it did.',
     'If a tool result says "User denied this action.", say the action was not performed because permission was denied.',
     'If a tool reports an error, explain it briefly. When finished, say what you did.',
-  ];
-  if (projectContext.trim() !== '') {
-    lines.push('', 'Project context:', projectContext.trim());
-  }
-  return lines.join('\n');
+  ].join('\n');
 }
 
 export type ChatStream = AsyncIterable<ChatResponse> & { abort?: () => void };
@@ -200,14 +196,7 @@ export class Agent {
     const displayPrompt = runOptions.displayPrompt ?? prompt;
     let hadStoredMessages = false;
 
-    let systemPrompt: string | null = null;
-    const getSystemPrompt = async (): Promise<string> => {
-      if (systemPrompt === null) {
-        const projectContext = await buildProjectContext(this.projectRoot);
-        systemPrompt = buildSystemPrompt(this.projectRoot, projectContext);
-      }
-      return systemPrompt;
-    };
+    const systemPrompt = buildSystemPrompt();
 
     let messages: Message[];
     if (session) {
@@ -215,17 +204,18 @@ export class Agent {
       const stored = session.db.listMessages(session.sessionId);
       hadStoredMessages = stored.length > 0;
       messages = hadStoredMessages ? stored : [];
-      if (messages.length === 0 || messages[0]?.role !== 'system') {
-        messages.unshift({ role: 'system', content: await getSystemPrompt() });
-      }
-      // Keep an existing session's system prompt unchanged so Ollama can reuse
-      // its cached prompt prefix across turns instead of re-reading the whole chat.
-    } else {
-      messages = runOptions.history ?? [];
-      if (messages.length === 0 || messages[0]?.role !== 'system') {
-        messages.unshift({ role: 'system', content: await getSystemPrompt() });
+      // Replace legacy snapshots in the model view of existing sessions.
+      if (messages[0]?.role === 'system') {
+        messages[0] = { role: 'system', content: systemPrompt };
       } else {
-        messages[0] = { role: 'system', content: await getSystemPrompt() };
+        messages.unshift({ role: 'system', content: systemPrompt });
+      }
+    } else {
+      messages = [...(runOptions.history ?? [])];
+      if (messages.length === 0 || messages[0]?.role !== 'system') {
+        messages.unshift({ role: 'system', content: systemPrompt });
+      } else {
+        messages[0] = { role: 'system', content: systemPrompt };
       }
     }
     messages.push({ role: 'user', content: prompt });

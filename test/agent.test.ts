@@ -198,11 +198,11 @@ describe('Agent configuration', () => {
 
     const messages = request.messages!;
     expect(messages[0]?.role).toBe('system');
-    expect(messages[0]?.content).toContain(`Project root: ${workspace}`);
-    expect(messages[0]?.content).toContain('hello.ts');
+    expect(messages[0]?.content).not.toContain(workspace);
+    expect(messages[0]?.content).not.toContain('hello.ts');
     expect(messages[0]?.content).not.toContain('./workspace');
     expect(messages[1]).toEqual({ role: 'user', content: 'Do the thing' });
-    expect(buildSystemPrompt(workspace)).toContain('relative to the project root');
+    expect(buildSystemPrompt()).toContain('relative to the project root');
     expect(MAX_ITERATIONS).toBe(10);
   });
 
@@ -301,6 +301,30 @@ describe('Agent configuration', () => {
 });
 
 describe('Agent tool loop', () => {
+  it('uses the same system prompt and tools for greetings and coding requests', async () => {
+    const { agent, client } = makeAgent([{ content: 'Hello!' }]);
+    for await (const _event of agent.run('hi there!', {
+      history: [
+        { role: 'system', content: 'Old project snapshot' },
+        { role: 'user', content: 'Inspect secret-project.ts' },
+        { role: 'assistant', content: 'Done.' },
+      ],
+    })) {}
+    expect(client.requests[0]?.tools).toHaveLength(8);
+    expect(client.requests[0]?.messages).toEqual([
+      { role: 'system', content: buildSystemPrompt() },
+      { role: 'user', content: 'Inspect secret-project.ts' },
+      { role: 'assistant', content: 'Done.' },
+      { role: 'user', content: 'hi there!' },
+    ]);
+  });
+
+  it('keeps tools available for implicit project tasks', async () => {
+    const { agent, client } = makeAgent([{ content: 'I can inspect the build.' }]);
+    await collect(agent, 'Fix the build');
+    expect(client.requests[0]?.tools?.some((tool) => tool.function.name === 'list_dir')).toBe(true);
+  });
+
   it('runs a tool, emits matching events, pushes assistant and tool messages, and logs raw responses', async () => {
     const { agent, client } = makeAgent([
       { tool_calls: [{ name: 'list_dir', arguments: { path: '.' } }] },

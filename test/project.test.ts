@@ -3,7 +3,6 @@ import { homedir, tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
-  buildProjectContext,
   defaultProjectRoot,
   expandHome,
   listProjectFiles,
@@ -64,23 +63,4 @@ describe('project folders', () => {
     expect(await listProjectFiles(project, 1)).toHaveLength(1);
   });
 
-  it('builds a bounded context snapshot with tree, git branch, and key files', async () => {
-    const context = await buildProjectContext(project);
-    expect(context).toContain(`Project root: ${project}`);
-    expect(context).toContain('Project name: my-app');
-    expect(context).toContain('Git branch: main');
-    expect(context).toContain('src/');
-    expect(context).toContain('src/app.ts');
-    expect(context).not.toContain('node_modules/');
-    expect(context).toContain('<file path="README.md">');
-    expect(context).toContain('A sample project.');
-    expect(context).toContain('<file path="package.json">');
-  });
-
-  it('truncates long key files in the context snapshot', async () => {
-    await writeFile(path.join(project, 'README.md'), 'x'.repeat(5000));
-    const context = await buildProjectContext(project);
-    expect(context).toContain('...[truncated]');
-    expect(context.length).toBeLessThan(8000);
-  });
 });

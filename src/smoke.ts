@@ -6,7 +6,7 @@ import {
   buildSystemPrompt,
   readThinkFlag,
 } from './agent.js';
-import { buildProjectContext, defaultProjectRoot } from './project.js';
+import { defaultProjectRoot } from './project.js';
 import { createToolRegistry } from './tools.js';
 
 async function main(): Promise<void> {
@@ -14,8 +14,7 @@ async function main(): Promise<void> {
   const projectRoot = defaultProjectRoot();
   const tools = createToolRegistry(projectRoot).toOllamaTools();
   const client = new Ollama();
-  const projectContext = await buildProjectContext(projectRoot);
-  const systemPrompt = buildSystemPrompt(projectRoot, projectContext);
+  const systemPrompt = buildSystemPrompt();
 
   let response;
   try {

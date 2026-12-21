@@ -35,30 +35,8 @@ export const PROJECT_IGNORED_DIRS = new Set([
   'venv',
 ]);
 
-const TREE_MAX_ENTRIES = 120;
-const KEY_FILE_LIMIT = 1600;
-const KEY_FILES_TOTAL_LIMIT = 4800;
-const KEY_FILE_READ_LIMIT = 200_000;
-
-const KEY_FILES = [
-  'README.md',
-  'README',
-  'package.json',
-  'pyproject.toml',
-  'Cargo.toml',
-  'go.mod',
-  'Gemfile',
-  'composer.json',
-];
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function errorCode(error: unknown): string | undefined {
-  return typeof error === 'object' && error !== null && 'code' in error
-    ? String((error as { code: unknown }).code)
-    : undefined;
 }
 
 export function expandHome(input: string): string {
@@ -179,103 +157,4 @@ export async function listProjectFiles(
 
   await walk(rootReal);
   return files;
-}
-
-async function readGitBranch(root: string): Promise<string | null> {
-  try {
-    const head = (await fs.readFile(path.join(root, '.git', 'HEAD'), 'utf8')).trim();
-    if (head.startsWith('ref: refs/heads/')) return head.slice('ref: refs/heads/'.length);
-    if (head.startsWith('ref: ')) return head.slice('ref: '.length);
-    return head.slice(0, 12) || null;
-  } catch {
-    return null;
-  }
-}
-
-async function buildTree(root: string): Promise<{ lines: string[]; truncated: boolean }> {
-  const lines: string[] = [];
-
-  async function walk(currentDir: string, depth: number, prefix: string): Promise<void> {
-    if (lines.length >= TREE_MAX_ENTRIES) return;
-    let entries;
-    try {
-      entries = await fs.readdir(currentDir, { withFileTypes: true });
-    } catch {
-      return;
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    for (const entry of entries) {
-      if (lines.length >= TREE_MAX_ENTRIES) return;
-      if (entry.name === '.gitkeep' || entry.name === '.DS_Store') continue;
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (entry.isDirectory()) {
-        if (PROJECT_IGNORED_DIRS.has(entry.name)) continue;
-        lines.push(`${rel}/`);
-        if (depth < 1) {
-          await walk(path.join(currentDir, entry.name), depth + 1, rel);
-        }
-      } else if (entry.isFile()) {
-        lines.push(rel);
-      }
-    }
-  }
-
-  await walk(root, 0, '');
-  return { lines, truncated: lines.length >= TREE_MAX_ENTRIES };
-}
-
-async function readKeyFiles(root: string): Promise<Array<{ path: string; text: string; truncated: boolean }>> {
-  const result: Array<{ path: string; text: string; truncated: boolean }> = [];
-  let remaining = KEY_FILES_TOTAL_LIMIT;
-
-  for (const name of KEY_FILES) {
-    if (remaining <= 0) break;
-    const filePath = path.join(root, name);
-    try {
-      const stat = await fs.stat(filePath);
-      if (!stat.isFile() || stat.size > KEY_FILE_READ_LIMIT) continue;
-      const raw = await fs.readFile(filePath, 'utf8');
-      const limit = Math.min(KEY_FILE_LIMIT, remaining);
-      const truncated = raw.length > limit;
-      const text = raw.slice(0, limit).trimEnd();
-      if (!text) continue;
-      result.push({ path: name, text, truncated });
-      remaining -= text.length;
-    } catch (error) {
-      if (errorCode(error) === 'ENOENT') continue;
-    }
-  }
-
-  return result;
-}
-
-/** Build a compact, bounded description of the current project for the system prompt. */
-export async function buildProjectContext(projectRoot: string): Promise<string> {
-  const root = path.resolve(projectRoot);
-  const [tree, branch, keyFiles] = await Promise.all([
-    buildTree(root),
-    readGitBranch(root),
-    readKeyFiles(root),
-  ]);
-
-  const sections: string[] = [];
-  sections.push(`Project root: ${root}`);
-  sections.push(`Project name: ${path.basename(root) || root}`);
-  if (branch) sections.push(`Git branch: ${branch}`);
-
-  sections.push(
-    `Project tree (up to 2 levels; heavy folders omitted):\n${
-      tree.lines.length > 0 ? tree.lines.join('\n') : '(empty)'
-    }${tree.truncated ? '\n... (tree truncated)' : ''}`,
-  );
-
-  if (keyFiles.length > 0) {
-    const blocks = keyFiles.map(
-      (file) =>
-        `<file path="${file.path}">\n${file.text}${file.truncated ? '\n...[truncated]' : ''}\n</file>`,
-    );
-    sections.push(`Key files:\n${blocks.join('\n\n')}`);
-  }
-
-  return sections.join('\n\n');
 }

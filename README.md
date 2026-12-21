@@ -9,7 +9,7 @@ In plain terms: you tell Chief what you want, it reads the project, proposes cha
 - **Chat in the browser or terminal.** The web UI supports streaming replies, a Stop button while the model is writing, model selection, a token counter, and an optional "thinking" mode for models that support it.
 - **Work in any project folder.** Each chat is tied to one project folder. Before a chat starts, you pick a folder from your recent projects or use a native folder picker (macOS) to add a new one.
 - **Keep a chat history.** Sessions are stored in a local SQLite database. You can switch between chats, start new ones, and delete old ones from the sidebar. Chief keeps the model loaded for 30 minutes between requests, so follow-up questions skip model reload delays.
-- **Get replies quickly.** Streamed text is batched before rendering, older messages are not redrawn as new text arrives, and code blocks are syntax-highlighted once a reply finishes streaming. For each chat, Chief keeps the starting system prompt stable so Ollama can reuse its cached prompt and start answering long conversations without re-reading the whole history.
+- **Get replies quickly.** Streamed text is batched before rendering, older messages are not redrawn as new text arrives, and code blocks are syntax-highlighted once a reply finishes streaming. Chief uses a stable system prompt to support Ollama's prompt cache.
 - **Browse your project files.** A side panel shows the project's file tree, lets you preview files with syntax highlighting, refresh the listing, and attach files to your message with the paperclip button or by typing `@`. Slash commands like `/new`, `/think`, and `/files` are built into the composer.
 - **Make safe, visible edits.** `write_file`, `edit_file`, and `delete_path` require your approval. File tools are locked inside the chosen project folder, so paths with `../` or absolute paths outside the project are rejected. Changes are shown as syntax-highlighted code and diffs.
 - **Run commands and dev servers.** The shell tools can run one-off commands and long-running processes such as dev servers. Running shells appear in a floating chip above the composer; clicking it opens a popover with live logs, uptime, a Stop button, and an Open button for localhost URLs. When a shell stops or crashes, a notice appears under the reply.
@@ -105,7 +105,7 @@ The `shell` tool runs commands with `/bin/sh -c` from the project folder. It is 
 - Invalid tool arguments produce a readable error that includes a valid example call.
 - Three identical tool calls in a row stop the run with a loop error.
 - The agent stops after 10 model iterations without a final answer.
-- When a chat starts, Chief adds a small project snapshot (file tree and excerpts from key files such as `README.md`, `package.json`, `pyproject.toml`, `Cargo.toml`, and `go.mod`) to its system prompt and keeps that prompt stable for the rest of the chat. The model still reads live files through its tools; keeping the prompt stable lets Ollama reuse its prompt cache on later turns.
+- Selecting a project sets the working directory for tools. Chief reads project files on demand and includes explicitly attached files. System instructions and tool definitions stay stable across requests.
 
 ## Environment variables
 
@@ -142,7 +142,7 @@ results, and older turns are excerpted when the estimated input exceeds
 The estimate uses character counts and is approximate. A large current prompt
 can still exceed the target.
 
-Explicit requests such as
+Project snapshots are never automatically added to model requests. Explicit requests such as
 `Do not use tools` prevent tool execution for that run. The
 `model.context` and `model.response` debug entries report estimated input
 size, compaction counts, cached prompt tokens when reported by Ollama, and
@@ -172,7 +172,7 @@ src/
   db.ts           SQLite storage for sessions, messages, events, settings
   events.ts       shared event types used by the agent and UI
   permissions.ts  allow once / always / deny handling
-  project.ts      folder validation, project context, file listing
+  project.ts      folder validation and file listing
   server.ts       HTTP/SSE API and static UI server
   sessions.ts     session event and message bookkeeping
   shells.ts       background process manager, output buffers, stop handling

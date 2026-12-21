@@ -271,7 +271,7 @@ describe('Agent session persistence', () => {
     expect(eventSeqs).toEqual(eventSeqs.map((_, index) => index + 1));
   });
 
-  it('keeps the stored system prompt stable across turns so the prompt cache stays warm', async () => {
+  it('keeps the system prompt stable without injecting project files', async () => {
     const session = db.createSession('Cache warm');
     const firstClient = new FakeClient([{ content: 'First reply.' }]);
     const firstAgent = makeAgent(firstClient);
@@ -286,7 +286,8 @@ describe('Agent session persistence', () => {
 
     const firstSystem = firstClient.requests[0]!.messages![0]!.content;
     const secondSystem = secondClient.requests[0]!.messages![0]!.content;
-    expect(firstSystem).toContain('hello.ts');
+    expect(firstSystem).not.toContain('hello.ts');
+    expect(firstSystem).not.toContain(workspace);
     expect(secondSystem).toBe(firstSystem);
     expect(secondSystem).not.toContain('added-later.ts');
   });

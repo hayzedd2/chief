@@ -520,7 +520,9 @@ describe('session API', () => {
     await writeFile(path.join(otherRoot, 'other.ts'), "console.log('other');\n");
 
     const { baseUrl, client } = await startServer([
+      { tool_calls: [{ name: 'list_dir', arguments: { path: '.' } }] },
       { content: 'Workspace reply.' },
+      { tool_calls: [{ name: 'list_dir', arguments: { path: '.' } }] },
       { content: 'Other reply.' },
     ]);
 
@@ -556,14 +558,14 @@ describe('session API', () => {
     );
 
     // Use the workspace session while the active draft project is elsewhere.
-    await postChat(baseUrl, workspaceSession.id, 'Where are we?');
-    expect(client.requests[0]!.messages?.[0]?.content).toContain(`Project root: ${realWorkspace}`);
-    expect(client.requests[0]!.messages?.[0]?.content).toContain('hello.ts');
-    expect(client.requests[0]!.messages?.[0]?.content).not.toContain('other.ts');
+    await postChat(baseUrl, workspaceSession.id, 'List the project files.');
+    expect(client.requests[0]!.messages?.[0]?.content).not.toContain(realWorkspace);
+    expect(client.requests[1]!.messages?.at(-1)?.content).toContain('hello.ts');
+    expect(client.requests[1]!.messages?.at(-1)?.content).not.toContain('other.ts');
 
-    await postChat(baseUrl, otherSession.id, 'And here?');
-    expect(client.requests[1]!.messages?.[0]?.content).toContain(`Project root: ${otherRoot}`);
-    expect(client.requests[1]!.messages?.[0]?.content).toContain('other.ts');
+    await postChat(baseUrl, otherSession.id, 'List the project files.');
+    expect(client.requests[2]!.messages?.[0]?.content).not.toContain(otherRoot);
+    expect(client.requests[3]!.messages?.at(-1)?.content).toContain('other.ts');
 
     // Switching the active project back and loading a session restores that session's project.
     await fetch(`${baseUrl}/project`, {
