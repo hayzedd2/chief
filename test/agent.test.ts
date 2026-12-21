@@ -443,9 +443,15 @@ describe('Agent tool loop', () => {
       'done',
     ]);
     const result = events.find((event) => event.type === 'tool_result');
-    expect(result).toMatchObject({ type: 'tool_result', ok: true, output: 'shell-ok' });
+    expect(result).toMatchObject({ type: 'tool_result', ok: true });
+    if (result?.type === 'tool_result') {
+      expect(result.output).toContain('status: exited');
+      expect(result.output).toContain('exit_code: 0');
+      expect(result.output).toContain('shell-ok');
+    }
     const toolMessage = client.requests[1]!.messages!.at(-1)!;
-    expect(toolMessage).toMatchObject({ role: 'tool', tool_name: 'shell', content: 'shell-ok' });
+    expect(toolMessage).toMatchObject({ role: 'tool', tool_name: 'shell' });
+    expect(toolMessage.content).toContain('shell-ok');
   });
 
   it('returns validation examples and unknown-tool errors as tool results without prompting', async () => {

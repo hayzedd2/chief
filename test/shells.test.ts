@@ -262,6 +262,24 @@ describe('ShellManager lifecycle', () => {
     expect(await waitForDead(pidB)).toBe(true);
   });
 
+  it('stops only the shells owned by a session when stopSession is called', async () => {
+    const manager = makeManager();
+    const shellA = manager.start({
+      command: nodeCommand('setInterval(() => {}, 1000)'),
+      cwd: root,
+      sessionId: 'session-a',
+    });
+    const shellB = manager.start({
+      command: nodeCommand('setInterval(() => {}, 1000)'),
+      cwd: root,
+      sessionId: 'session-b',
+    });
+    await manager.stopSession('session-a', 'shutdown');
+    expect(shellA.info()).toMatchObject({ status: 'stopped', stopReason: 'shutdown' });
+    expect(shellB.info().status).toBe('running');
+    expect(shellB.info().detached).toBe(false);
+  });
+
   it('auto-stops shells when the injected max lifetime elapses', async () => {
     const manager = makeManager({ maxLifetimeMs: 150 });
     const shell: ManagedShell = manager.start({

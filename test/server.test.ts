@@ -892,7 +892,7 @@ describe('session API', () => {
     const result = events.find((event) => event.type === 'tool_result');
     expect(result).toMatchObject({ type: 'tool_result', ok: true });
     if (result?.type === 'tool_result') {
-      expect(result.output).toContain('still running in the background');
+      expect(result.output).toContain('status: running');
       expect(result.output).toContain('http://localhost:4321');
     }
     expect(events.at(-2)).toMatchObject({

@@ -30,7 +30,7 @@ export function buildSystemPrompt(projectRoot: string, projectContext = ''): str
     `You are Chief, a coding agent working on the project "${name}" at ${projectRoot}.`,
     'Tool paths are relative to the project root: use "src/index.ts" or "." for the root.',
     'Inspect the project structure and relevant files before making assumptions; follow existing conventions; read a file before editing it; make small complete edits.',
-    'Use the shell tool to run commands such as tests, builds, or git when needed. Commands start in the project root and require user permission. Long-running server commands are returned once they are running in the background; report their URL or status from the output and do not wait for them to exit. Never claim a command succeeded unless its tool result says it did.',
+    'Use the shell tool to run commands such as tests, builds, git, or dev servers when needed. Commands start in the project root and require user permission. If a command is still running after yield_ms you get status "running" and a shell id: read more with shell_output or stop it with shell_stop. For servers, pass ready: { port } when you know the port, and report the URL or status from the output without waiting for the process to exit. Never use &, nohup, disown, or setsid; backgrounding is automatic. Never claim a command succeeded unless its tool result says it did.',
     'Use the tools to inspect, change, or delete files; never claim an action succeeded unless its tool result says it did.',
     'If a tool result says "User denied this action.", say the action was not performed because permission was denied.',
     'If a tool reports an error, explain it briefly. When finished, say what you did.',

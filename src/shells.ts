@@ -263,13 +263,17 @@ export function formatModelOutput(
   text: string,
   extraOmitted = 0,
 ): string {
-  if (text.length + extraOmitted <= SHELL_OUTPUT_LIMIT) return text;
-  if (text.length <= SHELL_OUTPUT_LIMIT) return text;
+  const total = text.length + extraOmitted;
+  if (total <= SHELL_OUTPUT_LIMIT) return text;
+
+  if (text.length <= SHELL_OUTPUT_LIMIT) {
+    return `...(${extraOmitted} characters omitted)...\n${text}`;
+  }
 
   const head = text.slice(0, SHELL_OUTPUT_HEAD_CHARS);
   const tail = text.slice(text.length - SHELL_OUTPUT_TAIL_CHARS);
   const omitted = extraOmitted + (text.length - head.length - tail.length);
-  const separator = text.length > 0 ? '\n' : '';
+  const separator = '\n';
   return `${head}${separator}...(${omitted} characters omitted)...${separator}${tail}`;
 }
 
@@ -462,6 +466,21 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function waitWithTimeout(promise: Promise<unknown>, timeoutMs: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref?.();
+    void promise.then(finish, finish);
+  });
+}
+
 async function waitForGroupDeath(pgid: number, timeoutMs: number): Promise<boolean> {
   if (process.platform === 'win32') return true;
   const deadline = Date.now() + timeoutMs;
@@ -610,6 +629,11 @@ export class ManagedShell {
     return this.detached;
   }
 
+  /** True once the OS process has exited, even if pipes are still draining. */
+  get processExited(): boolean {
+    return this.exitReceived;
+  }
+
   get leftoverNote(): string {
     return this._leftoverNote;
   }
@@ -645,7 +669,7 @@ export class ManagedShell {
 
   /** Stop the process group (and any leftover members); the first reason wins. */
   kill(reason: ShellStopReason): void {
-    if (this.status !== 'running' && !this.exitReceived && !this.settled) return;
+    if (this.finalized) return;
     if (this.stopReason === undefined) this.stopReason = reason;
     if (this.pgid !== null && !isGroupAlive(this.pgid)) {
       this.clearEscalation();
@@ -704,6 +728,7 @@ export class ManagedShell {
     return new Promise<boolean>((resolve) => {
       let done = false;
       let unsubscribe: () => void = () => {};
+      let graceTimer: NodeJS.Timeout | undefined;
       const timer = setTimeout(() => finish(false), waitMs);
       timer.unref?.();
 
@@ -711,15 +736,27 @@ export class ManagedShell {
         if (done) return;
         done = true;
         clearTimeout(timer);
+        if (graceTimer) clearTimeout(graceTimer);
         unsubscribe();
         resolve(value);
       };
 
-      unsubscribe = this.onOutput(() => {
-        if (this.output.totalChars > cursor) finish(true);
-      });
+      const sawOutput = () => {
+        if (this.output.totalChars <= cursor) return;
+        // Give a process that just printed its final line a brief moment to
+        // exit so callers can see the final status in the same read.
+        if (!graceTimer) {
+          graceTimer = setTimeout(() => {
+            graceTimer = undefined;
+            finish(true);
+          }, 40);
+          graceTimer.unref?.();
+        }
+      };
+
+      unsubscribe = this.onOutput(sawOutput);
       void this.exitPromise.then(() => finish(true));
-      if (this.output.totalChars > cursor || this.status !== 'running') finish(true);
+      sawOutput();
     });
   }
 
@@ -761,6 +798,10 @@ export class ManagedShell {
     this.exitReceived = true;
     this.rawExitCode = code;
     this.rawExitSignal = signal;
+    if (this.lifetimeTimer) {
+      clearTimeout(this.lifetimeTimer);
+      this.lifetimeTimer = undefined;
+    }
     this.startLeftoverCleanup();
     this.drainTimer = setTimeout(() => {
       this.drainTimer = undefined;
@@ -945,6 +986,21 @@ export class ShellManager {
     return this.shells.get(id);
   }
 
+  /** Look up a shell only when it belongs to the given session (undefined matches CLI runs). */
+  getForSession(id: string, sessionId: string | undefined): ManagedShell | undefined {
+    const shell = this.shells.get(id);
+    if (!shell) return undefined;
+    if ((shell.sessionId ?? undefined) !== (sessionId ?? undefined)) return undefined;
+    return shell;
+  }
+
+  /** Shell ids owned by a session, for helpful scoping errors. */
+  idsForSession(sessionId: string | undefined): string[] {
+    return [...this.shells.values()]
+      .filter((shell) => (shell.sessionId ?? undefined) === (sessionId ?? undefined))
+      .map((shell) => shell.id);
+  }
+
   list(sessionId?: string): ShellInfo[] {
     return [...this.shells.values()]
       .filter((shell) => sessionId === undefined || shell.sessionId === sessionId)
@@ -973,19 +1029,24 @@ export class ShellManager {
     );
     if (shells.length === 0) return;
     for (const shell of shells) shell.kill(reason);
-    await Promise.race([
+    await waitWithTimeout(
       Promise.all(shells.map((shell) => shell.waitForExit())),
-      delay(SHELL_STOP_WAIT_MS),
-    ]);
+      SHELL_STOP_WAIT_MS,
+    );
   }
 
   /** Stop every managed process, e.g. when the server shuts down. */
-  dispose(): void {
+  dispose(): Promise<void> {
     for (const timer of this.cleanupTimers.values()) clearTimeout(timer);
     this.cleanupTimers.clear();
-    for (const shell of this.shells.values()) {
-      if (shell.currentStatus === 'running') shell.kill('shutdown');
-    }
+    const all = [...this.shells.values()];
     this.shells.clear();
+    const active = all.filter((shell) => shell.currentStatus === 'running');
+    for (const shell of active) shell.kill('shutdown');
+    if (active.length === 0) return Promise.resolve();
+    return waitWithTimeout(
+      Promise.all(active.map((shell) => shell.waitForExit())),
+      SHELL_STOP_WAIT_MS,
+    );
   }
 }

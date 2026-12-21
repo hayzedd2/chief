@@ -25,6 +25,11 @@ const MAX_BODY_BYTES = 1_048_576;
 const TITLE_MAX_LENGTH = 40;
 const SAVED_PROJECT_KEY = 'activeProject';
 
+export type ChiefServer = http.Server & {
+  /** Stop all managed shells (used by signal handlers and tests). */
+  disposeShells: () => Promise<void>;
+};
+
 export interface ChiefServerOptions {
   port?: number;
   projectRoot?: string;
@@ -158,7 +163,7 @@ async function serveStatic(res: http.ServerResponse, uiDir: string, pathname: st
   }
 }
 
-export function createChiefServer(options?: ChiefServerOptions): http.Server {
+export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
   const processRoot = process.cwd();
   const uiDir = path.resolve(options?.uiDir ?? path.join(processRoot, 'dist', 'ui'));
   const ownsDatabase = !options?.db;
@@ -560,6 +565,7 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
             sendJson(res, 404, { error: 'Session not found.' });
             return;
           }
+          await shells.stopSession(sessionId, 'shutdown');
           sendJson(res, 200, { ok: true });
           return;
         }
@@ -580,7 +586,9 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
         res.end();
       }
     }
-  });
+  }) as ChiefServer;
+
+  server.disposeShells = () => shells.dispose();
 
   if (ownsDatabase) {
     server.on('close', () => {
@@ -589,7 +597,7 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
   }
 
   server.on('close', () => {
-    shells.dispose();
+    void shells.dispose();
   });
 
   return server;
@@ -608,6 +616,20 @@ function start(): void {
   const port = Number(process.env.PORT) || DEFAULT_PORT;
   const projectRoot = argValue(process.argv.slice(2), '--project')?.trim();
   const server = createChiefServer({ port, ...(projectRoot ? { projectRoot } : {}) });
+  let closing = false;
+  const shutdown = () => {
+    if (closing) return;
+    closing = true;
+    const force = setTimeout(() => process.exit(0), 2500);
+    void server.disposeShells().finally(() => {
+      server.close(() => {
+        clearTimeout(force);
+        process.exit(0);
+      });
+    });
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
   server.listen(port, '127.0.0.1', () => {
     console.log(`Chief server listening on http://127.0.0.1:${port}`);
   });

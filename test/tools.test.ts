@@ -1,18 +1,73 @@
 import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import * as net from 'node:net';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   createToolRegistry,
   READ_LIMIT,
+  rejectsManualBackgrounding,
   SHELL_OUTPUT_LIMIT,
   type ToolRegistry,
 } from '../src/tools.js';
-import { ShellManager } from '../src/shells.js';
+import { ShellManager, type ShellManagerOptions } from '../src/shells.js';
 
 let root: string;
 let outside: string;
 let tools: ToolRegistry;
+const shellManagers: ShellManager[] = [];
+
+function makeShellTools(options?: ShellManagerOptions): {
+  shells: ShellManager;
+  registry: ToolRegistry;
+} {
+  const shells = new ShellManager(options);
+  shellManagers.push(shells);
+  return { shells, registry: createToolRegistry(root, { shells }) };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function nodeCommand(script: string): string {
+  return `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`;
+}
+
+function shellIdFrom(output: string): string {
+  const match = /^shell_id: (sh_[0-9a-f]{8})$/m.exec(output);
+  expect(match, output).not.toBeNull();
+  return match![1]!;
+}
+
+function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+function canConnect(port: number, timeoutMs = 300): Promise<boolean> {
+  return new Promise((resolve) => {
+    let done = false;
+    const socket = net.createConnection({ host: '127.0.0.1', port });
+    const finish = (value: boolean) => {
+      if (done) return;
+      done = true;
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(timeoutMs, () => finish(false));
+    socket.once('connect', () => finish(true));
+    socket.once('error', () => finish(false));
+  });
+}
 
 beforeEach(async () => {
   root = await mkdtemp(path.join(tmpdir(), 'chief-root-'));
@@ -21,6 +76,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  while (shellManagers.length > 0) shellManagers.pop()!.dispose();
   await rm(root, { recursive: true, force: true });
   await rm(outside, { recursive: true, force: true });
 });
@@ -445,13 +501,19 @@ describe('delete_path', () => {
 });
 
 describe('shell', () => {
-  it('previews the command and optional timeout', () => {
+  it('previews the command and cwd relative to the project root', () => {
     expect(tools.get('shell')!.preview({ command: 'npm test' })).toBe(
-      'Run shell command\n$ npm test',
+      'Run shell command\n$ npm test\ncwd: .',
+    );
+    expect(tools.get('shell')!.preview({ command: 'npm test', yield_ms: 5000 })).toContain(
+      'Yield: 5s',
     );
     expect(
-      tools.get('shell')!.preview({ command: 'npm test', timeout_ms: 5000 }),
-    ).toContain('Timeout: 5s');
+      tools.get('shell')!.preview({
+        command: 'npm run dev',
+        ready: { port: 5173, timeout_ms: 3000 },
+      }),
+    ).toContain('Ready port: 5173');
   });
 
   it('runs commands in the project root and combines stdout and stderr', async () => {
@@ -460,6 +522,8 @@ describe('shell', () => {
       command: "cat hello.ts; printf '\\nwarn\\n' >&2",
     });
     expect(result.ok).toBe(true);
+    expect(result.output).toContain('status: exited');
+    expect(result.output).toContain('exit_code: 0');
     expect(result.output).toContain('inside-project');
     expect(result.output).toContain('warn');
   });
@@ -467,87 +531,380 @@ describe('shell', () => {
   it('reports a clean exit with no output and non-zero exit codes', async () => {
     expect(await tools.execute('shell', { command: 'true' })).toEqual({
       ok: true,
-      output: 'Command exited with code 0.',
+      output: 'status: exited\nexit_code: 0\noutput:\n(no output)',
     });
 
     const failed = await tools.execute('shell', {
       command: "printf 'bad\\n'; exit 3",
     });
     expect(failed.ok).toBe(false);
-    expect(failed.output).toContain('Command exited with code 3.');
+    expect(failed.output).toContain('status: exited');
+    expect(failed.output).toContain('exit_code: 3');
     expect(failed.output).toContain('bad');
   });
 
-  it('times out and cancels long-running commands', async () => {
-    const timedOut = await tools.execute('shell', {
-      command: 'sleep 5',
-      timeout_ms: 100,
-    });
-    expect(timedOut.ok).toBe(false);
-    expect(timedOut.output).toContain('timed out');
-
-    const controller = new AbortController();
-    const running = tools.execute(
+  it('yields a finite command at yield_ms and shell_output returns the rest', async () => {
+    const { registry } = makeShellTools();
+    const start = await registry.execute(
       'shell',
-      { command: 'sleep 5' },
-      { signal: controller.signal },
-    );
-    setTimeout(() => controller.abort(), 50);
-    const canceled = await running;
-    expect(canceled.ok).toBe(false);
-    expect(canceled.output).toContain('canceled');
-  });
-
-  it('backgrounds long-running server commands and lets the model inspect or stop them', async () => {
-    const manager = new ShellManager();
-    const registry = createToolRegistry(root, { shells: manager });
-
-    const result = await registry.execute('shell', {
-      command: `node -e "console.log('Local: http://localhost:4321/'); setInterval(() => {}, 1000)"`,
-      timeout_ms: 30000,
-    }, { sessionId: 'session-1', callId: 'call-1' });
-
-    expect(result.ok).toBe(true);
-    expect(result.output).toContain('still running in the background');
-    expect(result.output).toContain('http://localhost:4321');
-    expect(result.output).toMatch(/shell sh_[0-9a-f]{8}/);
-
-    const shells = manager.list('session-1');
-    expect(shells).toHaveLength(1);
-    const running = shells[0]!;
-    expect(running.status).toBe('running');
-    expect(running.background).toBe(true);
-    expect(running.command).toContain('localhost:4321');
-    expect(manager.list('other-session')).toEqual([]);
-
-    const output = await registry.execute(
-      'shell_output',
-      { id: running.id },
+      {
+        command: nodeCommand("console.log('start'); setTimeout(() => console.log('done'), 1500);"),
+        yield_ms: 300,
+      },
       { sessionId: 'session-1' },
     );
-    expect(output.ok).toBe(true);
-    expect(output.output).toContain('[running]');
-    expect(output.output).toContain('http://localhost:4321');
+    expect(start.ok).toBe(true);
+    expect(start.output).toContain('status: running');
+    expect(start.output).toContain('start');
+    const id = shellIdFrom(start.output);
+
+    const rest = await registry.execute(
+      'shell_output',
+      { id, wait_ms: 5000 },
+      { sessionId: 'session-1' },
+    );
+    expect(rest.ok).toBe(true);
+    expect(rest.output).toContain('status: exited');
+    expect(rest.output).toContain('exit_code: 0');
+    expect(rest.output).toContain('done');
+    expect(rest.output).not.toContain('start');
+  });
+
+  it('waits for a port to become ready and stops the server', async () => {
+    const port = await freePort();
+    const { registry, shells } = makeShellTools();
+    const script = `const net = require('node:net'); setTimeout(() => { const server = net.createServer((socket) => socket.end()); server.listen(${port}, '127.0.0.1', () => console.log('listening')); }, 500);`;
+    const start = await registry.execute(
+      'shell',
+      {
+        command: nodeCommand(script),
+        yield_ms: 100,
+        ready: { port, timeout_ms: 3000 },
+      },
+      { sessionId: 'session-1' },
+    );
+    expect(start.ok).toBe(true);
+    expect(start.output).toContain('status: ready');
+    expect(start.output).toContain('listening');
+    const id = shellIdFrom(start.output);
+    expect(shells.get(id)?.currentStatus).toBe('running');
 
     const stopped = await registry.execute(
       'shell_stop',
-      { id: running.id },
+      { id },
       { sessionId: 'session-1' },
     );
     expect(stopped.ok).toBe(true);
-    expect(stopped.output).toContain(`Stopped shell ${running.id}`);
-
-    const final = manager.list('session-1')[0]!;
-    expect(final.status).toBe('stopped');
-    expect(final.background).toBe(true);
-    expect(final.stopReason).toBe('manual');
-    expect(await registry.execute('shell_output', { id: running.id }, { sessionId: 'other' })).toMatchObject({
-      ok: false,
-    });
-    manager.dispose();
+    expect(stopped.output).toContain('status: stopped');
+    expect(await canConnect(port)).toBe(false);
   });
 
-  it('truncates large output', async () => {
+  it('waits for a plain substring match and reports ready timeouts and early exits', async () => {
+    const { registry } = makeShellTools();
+    const ready = await registry.execute(
+      'shell',
+      {
+        command: nodeCommand(
+          "console.log('booting'); setTimeout(() => console.log('READY a+b'), 400); setInterval(() => {}, 1000);",
+        ),
+        yield_ms: 100,
+        ready: { match: 'a+b', timeout_ms: 3000 },
+      },
+      { sessionId: 'session-1' },
+    );
+    expect(ready.ok).toBe(true);
+    expect(ready.output).toContain('status: ready');
+    expect(ready.output).toContain('READY a+b');
+    const readyId = shellIdFrom(ready.output);
+    await registry.execute('shell_stop', { id: readyId }, { sessionId: 'session-1' });
+
+    const timedOut = await registry.execute(
+      'shell',
+      {
+        command: nodeCommand('setInterval(() => {}, 1000);'),
+        yield_ms: 100,
+        ready: { match: 'never', timeout_ms: 300 },
+      },
+      { sessionId: 'session-1' },
+    );
+    expect(timedOut.ok).toBe(true);
+    expect(timedOut.output).toContain('status: running');
+    expect(timedOut.output).toContain(
+      'note: not ready after 0.3s; use shell_output to check logs or shell_stop to end it',
+    );
+    const timedOutId = shellIdFrom(timedOut.output);
+    await registry.execute('shell_stop', { id: timedOutId }, { sessionId: 'session-1' });
+
+    const exited = await registry.execute(
+      'shell',
+      {
+        command: nodeCommand("console.log('bye'); process.exit(3);"),
+        ready: { match: 'never', timeout_ms: 3000 },
+      },
+      { sessionId: 'session-1' },
+    );
+    expect(exited.ok).toBe(false);
+    expect(exited.output).toContain('status: exited');
+    expect(exited.output).toContain('exit_code: 3');
+    expect(exited.output).toContain('note: exited before ready');
+    expect(exited.output).toContain('bye');
+  });
+
+  it('rejects ready with both or neither of port and match', async () => {
+    const cases = [
+      { port: 3000, match: 'x' },
+      { timeout_ms: 100 },
+      {},
+    ];
+    for (const ready of cases) {
+      const result = await tools.execute('shell', { command: 'true', ready });
+      expect(result.ok).toBe(false);
+      expect(result.output).toContain(
+        'ready needs exactly one of port or match. Prefer port for servers.',
+      );
+    }
+    const badPort = await tools.execute('shell', {
+      command: 'true',
+      ready: { port: 70000 },
+    });
+    expect(badPort.ok).toBe(false);
+    expect(badPort.output).toContain('Invalid arguments for shell');
+  });
+
+  it('rejects manual backgrounding but allows shell operators', async () => {
+    for (const command of ['sleep 1 &', 'nohup x', 'disown', 'setsid x', 'echo a && nohup y']) {
+      const result = await tools.execute('shell', { command });
+      expect(result.ok, command).toBe(false);
+      expect(result.output).toBe(
+        "Don't background commands manually. The tool detaches automatically if the command is still running after yield_ms.",
+      );
+    }
+    for (const command of ['a && b', 'cmd &> /dev/null', 'cmd 2>&1 | cat']) {
+      expect(rejectsManualBackgrounding(command), command).toBe(false);
+    }
+    expect(rejectsManualBackgrounding('sleep 1 &')).toBe(true);
+  });
+
+  it('returns control after output goes idle, but not while output keeps arriving', async () => {
+    const { registry } = makeShellTools();
+    const bannerStart = Date.now();
+    const banner = await registry.execute(
+      'shell',
+      {
+        command: nodeCommand(
+          "setTimeout(() => console.log('Local: http://localhost:4321/'), 300); setInterval(() => {}, 1000);",
+        ),
+      },
+      { sessionId: 'session-1' },
+    );
+    const bannerElapsed = Date.now() - bannerStart;
+    expect(banner.ok).toBe(true);
+    expect(banner.output).toContain('status: running');
+    expect(banner.output).toContain('http://localhost:4321');
+    expect(bannerElapsed).toBeGreaterThanOrEqual(1200);
+    expect(bannerElapsed).toBeLessThan(4000);
+    await registry.execute(
+      'shell_stop',
+      { id: shellIdFrom(banner.output) },
+      { sessionId: 'session-1' },
+    );
+
+    const tickingStart = Date.now();
+    const ticking = await registry.execute(
+      'shell',
+      {
+        command: nodeCommand(
+          "let i = 0; setInterval(() => console.log('tick ' + (++i)), 500);",
+        ),
+        yield_ms: 2600,
+      },
+      { sessionId: 'session-1' },
+    );
+    const tickingElapsed = Date.now() - tickingStart;
+    expect(ticking.ok).toBe(true);
+    expect(ticking.output).toContain('status: running');
+    expect(ticking.output).toContain('tick');
+    expect(tickingElapsed).toBeGreaterThanOrEqual(2400);
+    expect(tickingElapsed).toBeLessThan(4500);
+    await registry.execute(
+      'shell_stop',
+      { id: shellIdFrom(ticking.output) },
+      { sessionId: 'session-1' },
+    );
+
+    const silentStart = Date.now();
+    const silent = await registry.execute(
+      'shell',
+      {
+        command: nodeCommand('setInterval(() => {}, 1000);'),
+        yield_ms: 300,
+      },
+      { sessionId: 'session-1' },
+    );
+    const silentElapsed = Date.now() - silentStart;
+    expect(silent.ok).toBe(true);
+    expect(silent.output).toContain('status: running');
+    expect(silentElapsed).toBeGreaterThanOrEqual(250);
+    expect(silentElapsed).toBeLessThan(2000);
+    await registry.execute(
+      'shell_stop',
+      { id: shellIdFrom(silent.output) },
+      { sessionId: 'session-1' },
+    );
+  }, 10_000);
+
+  it('returns only new output per shell and says when there is none', async () => {
+    const { registry } = makeShellTools();
+    const start = await registry.execute(
+      'shell',
+      {
+        command: nodeCommand(
+          "console.log('first'); setTimeout(() => console.log('second'), 800); setInterval(() => {}, 1000);",
+        ),
+        yield_ms: 400,
+      },
+      { sessionId: 'session-1' },
+    );
+    expect(start.output).toContain('first');
+    const id = shellIdFrom(start.output);
+
+    const second = await registry.execute(
+      'shell_output',
+      { id, wait_ms: 2000 },
+      { sessionId: 'session-1' },
+    );
+    expect(second.ok).toBe(true);
+    expect(second.output).toContain('status: running');
+    expect(second.output).toContain('second');
+    expect(second.output).not.toContain('first');
+
+    const third = await registry.execute(
+      'shell_output',
+      { id },
+      { sessionId: 'session-1' },
+    );
+    expect(third.ok).toBe(true);
+    expect(third.output).toContain('status: running');
+    expect(third.output).toContain('No new output');
+
+    await registry.execute('shell_stop', { id }, { sessionId: 'session-1' });
+  });
+
+  it('enforces shell limits and per-session shell scoping', async () => {
+    const { registry } = makeShellTools();
+    const idsA: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      const result = await registry.execute(
+        'shell',
+        { command: nodeCommand('setInterval(() => {}, 1000);'), yield_ms: 50 },
+        { sessionId: 'session-a' },
+      );
+      expect(result.ok).toBe(true);
+      idsA.push(shellIdFrom(result.output));
+    }
+
+    const fourth = await registry.execute(
+      'shell',
+      { command: nodeCommand('setInterval(() => {}, 1000);'), yield_ms: 50 },
+      { sessionId: 'session-a' },
+    );
+    expect(fourth.ok).toBe(false);
+    expect(fourth.output).toContain('Too many running shells');
+    expect(fourth.output).toContain('shell_stop');
+
+    const foreign = await registry.execute(
+      'shell_output',
+      { id: idsA[0] },
+      { sessionId: 'session-b' },
+    );
+    expect(foreign.ok).toBe(false);
+    expect(foreign.output).toContain(idsA[0]!);
+    expect(foreign.output).toContain('(none)');
+
+    const startB = await registry.execute(
+      'shell',
+      { command: nodeCommand('setInterval(() => {}, 1000);'), yield_ms: 50 },
+      { sessionId: 'session-b' },
+    );
+    expect(startB.ok).toBe(true);
+    const idB = shellIdFrom(startB.output);
+
+    const foreignWithOwn = await registry.execute(
+      'shell_output',
+      { id: idsA[0] },
+      { sessionId: 'session-b' },
+    );
+    expect(foreignWithOwn.ok).toBe(false);
+    expect(foreignWithOwn.output).toContain(idB);
+
+    const unknown = await registry.execute(
+      'shell_stop',
+      { id: 'sh_missing' },
+      { sessionId: 'session-b' },
+    );
+    expect(unknown.ok).toBe(false);
+    expect(unknown.output).toContain('sh_missing');
+    expect(unknown.output).toContain(idB);
+
+    const startB2 = await registry.execute(
+      'shell',
+      { command: nodeCommand('setInterval(() => {}, 1000);'), yield_ms: 50 },
+      { sessionId: 'session-b' },
+    );
+    expect(startB2.ok).toBe(true);
+    const idB2 = shellIdFrom(startB2.output);
+
+    const globalLimit = await registry.execute(
+      'shell',
+      { command: nodeCommand('setInterval(() => {}, 1000);'), yield_ms: 50 },
+      { sessionId: 'session-b' },
+    );
+    expect(globalLimit.ok).toBe(false);
+    expect(globalLimit.output).toContain('Too many running shells (max 5)');
+    expect(globalLimit.output).toContain('shell_stop');
+
+    for (const id of idsA) {
+      await registry.execute('shell_stop', { id }, { sessionId: 'session-a' });
+    }
+    for (const id of [idB, idB2]) {
+      await registry.execute('shell_stop', { id }, { sessionId: 'session-b' });
+    }
+  });
+
+  it('auto-stops a detached shell after its maximum lifetime', async () => {
+    const { registry, shells } = makeShellTools({ maxLifetimeMs: 150 });
+    const start = await registry.execute(
+      'shell',
+      { command: nodeCommand('setInterval(() => {}, 1000);'), yield_ms: 50 },
+      { sessionId: 'session-1' },
+    );
+    expect(start.output).toContain('status: running');
+    const id = shellIdFrom(start.output);
+    const shell = shells.get(id)!;
+    await shell.waitForExit();
+    expect(shell.info()).toMatchObject({
+      status: 'stopped',
+      stopReason: 'timeout',
+      detached: true,
+    });
+
+    const stopped = await registry.execute(
+      'shell_stop',
+      { id },
+      { sessionId: 'session-1' },
+    );
+    expect(stopped.ok).toBe(true);
+    expect(stopped.output).toContain('status: stopped');
+
+    const state = await registry.execute(
+      'shell_output',
+      { id },
+      { sessionId: 'session-1' },
+    );
+    expect(state.output).toContain('status: stopped');
+  });
+
+  it('truncates large output to a head, omission marker, and tail', async () => {
     const result = await tools.execute('shell', {
       command: "node -e \"process.stdout.write('a'.repeat(40000))\"",
     });
@@ -555,6 +912,40 @@ describe('shell', () => {
     expect(result.output).toContain('characters omitted');
     expect(result.output).toContain('28000 characters omitted');
     expect(result.output.length).toBeLessThan(SHELL_OUTPUT_LIMIT + 100);
+  });
+
+  it('aborts foreground shells but leaves detached shells running', async () => {
+    const { registry, shells } = makeShellTools();
+    const controller = new AbortController();
+    const running = registry.execute(
+      'shell',
+      { command: nodeCommand('setInterval(() => {}, 1000);'), yield_ms: 5000 },
+      { signal: controller.signal, sessionId: 'session-1' },
+    );
+    setTimeout(() => controller.abort(), 80);
+    const canceled = await running;
+    expect(canceled.ok).toBe(false);
+    expect(canceled.output).toContain('status: stopped');
+    expect(canceled.output).toContain('canceled');
+
+    const detached = await registry.execute(
+      'shell',
+      { command: nodeCommand('setInterval(() => {}, 1000);'), yield_ms: 80 },
+      { sessionId: 'session-1' },
+    );
+    const id = shellIdFrom(detached.output);
+    expect(detached.output).toContain('status: running');
+    // Aborting the context after the call has yielded must not stop the shell.
+    const afterController = new AbortController();
+    await registry.execute(
+      'shell_output',
+      { id },
+      { signal: afterController.signal, sessionId: 'session-1' },
+    );
+    afterController.abort();
+    await sleep(50);
+    expect(shells.get(id)?.currentStatus).toBe('running');
+    await registry.execute('shell_stop', { id }, { sessionId: 'session-1' });
   });
 });
 
