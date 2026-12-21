@@ -11,6 +11,7 @@ import { repairInterruptedSession, type SessionDatabase } from './sessions.js';
 import { buildProjectContext, defaultProjectRoot } from './project.js';
 import type { ShellManager } from './shells.js';
 import { logModelRequest, startDebugActivity, type DebugLog } from './debug.js';
+import { compactModelContext, estimateTokens, explicitlyWithoutTools } from './modelContext.js';
 import {
   createToolRegistry,
   type ToolDef,
@@ -259,6 +260,9 @@ export class Agent {
     const model = runOptions.model?.trim() || this.model;
     const think = runOptions.think ?? this.think;
     const signal = runOptions.signal;
+    const toolsDisabledByUser = explicitlyWithoutTools(prompt);
+    const availableTools = this.tools.toOllamaTools();
+    const toolSchemaTokens = availableTools.length ? estimateTokens(availableTools) : 0;
 
     let lastSignature: string | null = null;
     let repeatCount = 0;
@@ -284,10 +288,22 @@ export class Agent {
           () => ({ chunks, contentChars, thinkingChars }),
         );
         try {
+          const context = compactModelContext(messages, toolSchemaTokens);
+          runOptions.debug?.('model.context', {
+            iteration: iteration + 1,
+            originalEstimatedTokens: context.originalTokens,
+            estimatedTokens: context.estimatedTokens,
+            systemEstimatedTokens: estimateTokens(messages[0]?.content ?? ''),
+            toolSchemaEstimatedTokens: toolSchemaTokens,
+            toolCount: availableTools.length,
+            messageCount: context.messages.length,
+            compactedGroups: context.compactedGroups,
+            droppedTurns: context.droppedTurns,
+          });
           const request: ChatRequest & { stream: true } = {
             model,
-            messages,
-            tools: this.tools.toOllamaTools(),
+            messages: context.messages,
+            ...(availableTools.length ? { tools: availableTools } : {}),
             think,
             keep_alive: KEEP_ALIVE,
             stream: true,
@@ -537,7 +553,9 @@ export class Agent {
           yield startEvent;
 
           let outcome: ToolOutcome;
-          const validation = this.tools.validate(name, args);
+          const validation = !toolsDisabledByUser
+            ? this.tools.validate(name, args)
+            : { ok: false as const, output: 'Tools are disabled for this request.' };
 
           if (!validation.ok) {
             outcome = { ok: false, output: validation.output };

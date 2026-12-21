@@ -130,7 +130,24 @@ the underlying operation.
 To inspect the exact request, start the server with
 `CHIEF_LOG_REQUESTS=1 npm run dev:server` and look for `model.request`.
 These logs can contain prompts, source code, and secrets. Keep them private and
-disable the flag when finished.
+disable the flag when finished. Normal `model.context` logs contain size
+estimates and tool counts without request contents.
+
+### Model context
+
+Chief keeps the full transcript in SQLite and builds a smaller view for each
+model request. Older large file writes are summarized with their paths and
+results, and older turns are excerpted when the estimated input exceeds
+12,000 tokens. Recent tool exchanges remain available where the budget allows.
+The estimate uses character counts and is approximate. A large current prompt
+can still exceed the target.
+
+Explicit requests such as
+`Do not use tools` prevent tool execution for that run. The
+`model.context` and `model.response` debug entries report estimated input
+size, compaction counts, cached prompt tokens when reported by Ollama, and
+timings. `model.first_output` reports the time until the first content,
+thinking, or tool-call chunk.
 
 ## Scripts
 
