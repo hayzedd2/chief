@@ -144,6 +144,7 @@ export function useChat(): ChatController {
   const loadSeqRef = useRef(0);
   const filesSeqRef = useRef(0);
   const shellsRef = useRef<ShellInfo[]>([]);
+  const shellsSeqRef = useRef(0);
   const seenEndedShellsRef = useRef<Set<string>>(new Set());
 
   const refreshFiles = useCallback(async (): Promise<string[]> => {
@@ -165,6 +166,8 @@ export function useChat(): ChatController {
 
   const refreshShells = useCallback(async (): Promise<void> => {
     const sessionId = currentSessionIdRef.current;
+    const seq = shellsSeqRef.current + 1;
+    shellsSeqRef.current = seq;
     if (!sessionId) {
       if (shellsRef.current.length > 0) {
         shellsRef.current = [];
@@ -177,7 +180,9 @@ export function useChat(): ChatController {
       const response = await fetch(`/sessions/${encodeURIComponent(sessionId)}/shells`);
       if (!response.ok) return;
       if (currentSessionIdRef.current !== sessionId) return;
+      if (seq !== shellsSeqRef.current) return;
       const list = parseShells((await response.json()) as unknown);
+      if (seq !== shellsSeqRef.current) return;
       const previous = new Map(shellsRef.current.map((shell) => [shell.id, shell]));
       const notices: ShellNotice[] = [];
       for (const shell of list) {
