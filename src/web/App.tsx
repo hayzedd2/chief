@@ -287,6 +287,7 @@ export default function App() {
                       projectName={chat.projectName}
                       title={sessionTitle}
                       tokens={chat.tokens}
+                      contextSize={chat.contextSize}
                       connected={chat.connected}
                       think={chat.think}
                       filesOpen={filesOpen}

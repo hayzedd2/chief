@@ -529,6 +529,7 @@ describe('session API', () => {
     const initialConfig = await json(await fetch(`${baseUrl}/config`));
     expect(initialConfig.projectRoot).toBe(realWorkspace);
     expect(initialConfig.projectName).toBe('workspace');
+    expect(initialConfig.contextSize).toBe(16_384);
     expect((await json(await fetch(`${baseUrl}/files`))).files).toContain('hello.ts');
 
     const workspaceSession = await createSession(baseUrl);

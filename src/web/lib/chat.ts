@@ -10,6 +10,7 @@ export interface ServerConfig {
   think: boolean;
   active: boolean;
   tokens: number;
+  contextSize?: number;
 }
 
 export interface SwitchProjectResult {
@@ -40,6 +41,7 @@ export interface ChatController {
   projectName: string;
   think: boolean;
   tokens: number;
+  contextSize: number;
   files: string[];
   sessions: SessionSummary[];
   currentSessionId: string | null;

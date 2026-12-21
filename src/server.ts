@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Ollama } from 'ollama';
-import { Agent, type ChatClient } from './agent.js';
+import { Agent, NUM_CTX, type ChatClient } from './agent.js';
 import { createConsoleDebug, debugEnabled, type DebugLog } from './debug.js';
 import { openDatabase, type ChiefDatabase } from './db.js';
 import type { PermissionDecision } from './events.js';
@@ -265,6 +265,7 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
           think: currentThink,
           active: activeRun !== null,
           tokens: totalTokens,
+          contextSize: NUM_CTX,
         });
         return;
       }

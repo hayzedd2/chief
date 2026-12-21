@@ -14,12 +14,14 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { getContextUsage } from '@/lib/contextUsage';
 import { cn } from '@/lib/utils';
 
 interface SessionHeaderProps {
   projectName: string;
   title: string;
   tokens: number;
+  contextSize: number;
   connected: boolean;
   think: boolean;
   filesOpen: boolean;
@@ -40,6 +42,7 @@ export function SessionHeader({
   projectName,
   title,
   tokens,
+  contextSize,
   connected,
   think,
   filesOpen,
@@ -48,6 +51,13 @@ export function SessionHeader({
   onToggleThink,
   onNewChat,
 }: SessionHeaderProps) {
+  const contextUsage = getContextUsage(tokens, contextSize);
+  const ringColor =
+    contextUsage.level === 'critical'
+      ? '#ef4444'
+      : contextUsage.level === 'warning'
+        ? '#f59e0b'
+        : '#b5b5b5';
   return (
     <header className="flex h-11 shrink-0 items-center justify-between gap-4 border-b border-[#242424] bg-[#141414] px-3">
       <div className="flex min-w-0 items-center gap-2">
@@ -112,13 +122,32 @@ export function SessionHeader({
 
       <div className="flex shrink-0 items-center gap-2">
         <div
-          title={`${tokens.toLocaleString()} tokens in latest response`}
+          title={`${tokens.toLocaleString()} of ${contextSize.toLocaleString()} context tokens used (${contextUsage.percent}%)`}
           className="inline-flex items-center gap-1.5 px-1.5 py-1 text-[12px] text-[#9a9a9a]"
         >
-          <span
-            className="size-3 rounded-full border border-[#6e6e6e]"
+          <svg
+            viewBox="0 0 12 12"
+            className="size-3 shrink-0"
             aria-hidden="true"
-          />
+          >
+            <circle cx="6" cy="6" r="5" fill="none" stroke="#3a3a3a" strokeWidth="1.5" />
+            {contextUsage.fraction > 0 ? (
+              <g transform="rotate(-90 6 6)">
+                <circle
+                  cx="6"
+                  cy="6"
+                  r="5"
+                  fill="none"
+                  stroke={ringColor}
+                  strokeWidth="1.5"
+                  pathLength={100}
+                  strokeDasharray={100}
+                  strokeDashoffset={100 - contextUsage.fraction * 100}
+                  strokeLinecap="round"
+                />
+              </g>
+            ) : null}
+          </svg>
           <span className="tabular-nums">{formatTokens(tokens)}</span>
         </div>
 

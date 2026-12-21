@@ -125,6 +125,7 @@ export function useChat(): ChatController {
   const [projectName, setProjectName] = useState('project');
   const [think, setThink] = useState(false);
   const [tokens, setTokens] = useState(0);
+  const [contextSize, setContextSize] = useState(16_384);
   const [files, setFiles] = useState<string[]>([]);
   const [connected, setConnected] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
@@ -337,7 +338,14 @@ export function useChat(): ChatController {
           setProjectName(config.projectName || projectNameFromPath(config.projectRoot || '') || 'project');
         }
         setThink(Boolean(config.think));
-        setTokens(typeof config.tokens === 'number' ? config.tokens : 0);
+        if (!currentSessionIdRef.current) {
+          setTokens(typeof config.tokens === 'number' ? config.tokens : 0);
+        }
+        setContextSize(
+          typeof config.contextSize === 'number' && config.contextSize > 0
+            ? config.contextSize
+            : 16_384,
+        );
         setConnected(true);
         setServerError(null);
         await refreshFiles();
@@ -813,6 +821,7 @@ export function useChat(): ChatController {
     projectName,
     think,
     tokens,
+    contextSize,
     files,
     sessions,
     currentSessionId,
