@@ -7,7 +7,7 @@ import {
   type SwitchProjectResult,
 } from '../lib/chat';
 import { projectNameFromPath } from '../lib/project';
-import { parseSessionPath, sessionPath } from '../lib/sessionRoute';
+import { parseSessionPath, isSettingsPath, sessionPath } from '../lib/sessionRoute';
 import type { PermissionDecider, ShellInfo, ShellNotice, UiEvent } from '../lib/types';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -375,6 +375,8 @@ export function useChat(): ChatController {
 
   useEffect(() => {
     function handlePopState() {
+      // The settings page keeps the current chat state alive underneath it.
+      if (isSettingsPath(window.location.pathname)) return;
       if (activeRef.current) {
         const currentId = currentSessionIdRef.current;
         updateHistory(currentId ? sessionPath(currentId) : '/', true);

@@ -1,3 +1,5 @@
+export const SETTINGS_PATH = '/settings';
+
 export function parseSessionPath(pathname: string): string | null {
   const match = /^\/s\/([^/]+)\/?$/.exec(pathname);
   if (!match) return null;
@@ -11,4 +13,8 @@ export function parseSessionPath(pathname: string): string | null {
 
 export function sessionPath(id: string): string {
   return `/s/${encodeURIComponent(id)}`;
+}
+
+export function isSettingsPath(pathname: string): boolean {
+  return pathname === SETTINGS_PATH || pathname === `${SETTINGS_PATH}/`;
 }

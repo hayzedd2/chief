@@ -20,6 +20,7 @@ import {
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarHeader,
@@ -29,6 +30,7 @@ import {
   SidebarTrigger,
 } from '@/components/ui/sidebar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { createAvatarGradient } from '@/lib/avatar';
 import type { SessionSummary } from '@/lib/chat';
 import { cn } from '@/lib/utils';
 
@@ -36,9 +38,11 @@ interface SessionSidebarProps {
   sessions: SessionSummary[];
   currentSessionId: string | null;
   active: boolean;
+  settingsActive: boolean;
   onNewChat: () => void;
   onOpenSession: (id: string) => void;
   onDeleteSession: (id: string) => void;
+  onOpenSettings: () => void;
 }
 
 interface SessionSidebarItemProps {
@@ -162,11 +166,14 @@ export function SessionSidebar({
   sessions,
   currentSessionId,
   active,
+  settingsActive,
   onNewChat,
   onOpenSession,
   onDeleteSession,
+  onOpenSettings,
 }: SessionSidebarProps) {
   const newChatTooltip = active ? ACTIVE_RUN_NEW_CHAT_TOOLTIP : null;
+  const [avatarGradient] = useState(() => createAvatarGradient());
 
   return (
     <Sidebar collapsible="offcanvas" className="border-[#1f1f1f]">
@@ -225,6 +232,31 @@ export function SessionSidebar({
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
+
+      <SidebarFooter className="border-t border-[#1f1f1f] px-3 py-3">
+        <button
+          type="button"
+          onClick={onOpenSettings}
+          aria-label="Open settings"
+          aria-current={settingsActive ? 'page' : undefined}
+          className={cn(
+            'flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left outline-none transition-colors hover:bg-[#242424] focus-visible:bg-[#242424]',
+            settingsActive && 'bg-[#242424]',
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className="flex size-8 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold tracking-wide text-white shadow-sm ring-1 ring-white/20"
+            style={{ background: avatarGradient, borderRadius: '9999px' }}
+          >
+            AZ
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[13px] font-medium text-[#ececec]">Hayzedd</span>
+            <span className="block truncate text-[11px] text-[#8a8a8a]">Settings</span>
+          </span>
+        </button>
+      </SidebarFooter>
     </Sidebar>
   );
 }

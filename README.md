@@ -83,6 +83,7 @@ npm start            # serves the API and built UI on http://127.0.0.1:8787
 4. **Approve or deny changes.** A permission card appears for actions that need approval. "Always allow" lasts for the current session only.
 5. **Watch running shells.** While any shell is running — or a crashed shell has not been dismissed — a chip floats above the composer. The popover shows each shell's command, status dot, uptime, last 20 log lines (auto-scrolled), and a Stop button. Servers that print a `http://localhost` address get an Open button. Crashed shells stay listed as `Exited (code N)` until you dismiss them.
 6. **Manage chats.** The sidebar lists recent sessions; the session menu lets you delete a chat after confirming. Deleting a chat also stops any shells that chat started.
+7. **Open settings.** The **CN** avatar at the bottom of the sidebar opens a settings page. It is a placeholder for now.
 
 The UI checks shell status every 2 seconds only while a shell is running, and refreshes immediately when shell tools finish or change state. When the server shuts down (`SIGINT` or `SIGTERM`), it stops all running shells.
 
