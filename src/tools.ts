@@ -1,8 +1,24 @@
-import { spawn, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { z } from 'zod';
 import type { Tool as OllamaTool } from 'ollama';
+import {
+  SHELL_DEFAULT_TIMEOUT_MS,
+  SHELL_MAX_TIMEOUT_MS,
+  SHELL_OUTPUT_LIMIT,
+  SHELL_SERVER_READY_SETTLE_MS,
+  SHELL_SERVER_START_TIMEOUT_MS,
+  ShellManager,
+  isLikelyLongRunningCommand,
+  looksLikeServerReady,
+  type ManagedShell,
+} from './shells.js';
+
+export {
+  SHELL_DEFAULT_TIMEOUT_MS,
+  SHELL_MAX_TIMEOUT_MS,
+  SHELL_OUTPUT_LIMIT,
+} from './shells.js';
 
 export interface ToolOutcome {
   ok: boolean;
@@ -11,6 +27,10 @@ export interface ToolOutcome {
 
 export interface ToolRunContext {
   signal?: AbortSignal;
+  /** Tool-call id, so the UI can associate a running shell with its call. */
+  callId?: string;
+  /** Session that started the shell, so shells can be scoped per chat. */
+  sessionId?: string;
 }
 
 export interface ToolDef<Args = any> {
@@ -29,9 +49,6 @@ export type ValidationResult =
   | { ok: false; output: string };
 
 export const READ_LIMIT = 20_000;
-export const SHELL_OUTPUT_LIMIT = 30_000;
-export const SHELL_DEFAULT_TIMEOUT_MS = 120_000;
-export const SHELL_MAX_TIMEOUT_MS = 600_000;
 
 const PREVIEW_LINES = 15;
 const DIFF_SIDE_LINES = 6;
@@ -170,38 +187,6 @@ function previewShell(args: { command: string; timeout_ms?: number }): string {
   return lines.join('\n');
 }
 
-function killShellProcess(child: ChildProcess): void {
-  const pid = child.pid;
-  if (!pid || child.exitCode !== null) return;
-  try {
-    if (process.platform === 'win32') {
-      child.kill('SIGTERM');
-    } else {
-      process.kill(-pid, 'SIGTERM');
-    }
-  } catch {
-    try {
-      child.kill('SIGTERM');
-    } catch {
-      // The process may already have exited.
-    }
-  }
-  const timer = setTimeout(() => {
-    if (child.exitCode !== null) return;
-    try {
-      if (process.platform === 'win32') child.kill('SIGKILL');
-      else process.kill(-pid, 'SIGKILL');
-    } catch {
-      try {
-        child.kill('SIGKILL');
-      } catch {
-        // The process may already have exited.
-      }
-    }
-  }, 1000);
-  timer.unref?.();
-}
-
 function countOccurrences(haystack: string, needle: string): number {
   let count = 0;
   let index = 0;
@@ -222,8 +207,17 @@ export interface ToolRegistry {
   toOllamaTools(): OllamaTool[];
 }
 
-export function createToolRegistry(projectRoot: string): ToolRegistry {
+export interface ToolRegistryOptions {
+  /** Shared shell process manager; a private one is created when omitted. */
+  shells?: ShellManager;
+}
+
+export function createToolRegistry(
+  projectRoot: string,
+  options: ToolRegistryOptions = {},
+): ToolRegistry {
   const root = path.resolve(projectRoot);
+  const shellManager = options.shells ?? new ShellManager();
 
   const relativePath = (description: string) =>
     z
@@ -269,6 +263,30 @@ export function createToolRegistry(projectRoot: string): ToolRegistry {
       .optional()
       .describe('Optional timeout in milliseconds (default 120000, max 600000).'),
   });
+
+  const shellOutputSchema = z.object({
+    id: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Shell id returned when a background command started, e.g. "sh_1a2b3c4d".'),
+  });
+
+  const shellStopSchema = z.object({
+    id: z
+      .string()
+      .min(1)
+      .describe('Shell id returned when a background command started, e.g. "sh_1a2b3c4d".'),
+  });
+
+  const canSeeShell = (shell: ManagedShell, sessionId?: string): boolean =>
+    !shell.sessionId || !sessionId || shell.sessionId === sessionId;
+
+  const findVisibleShell = (id: string, sessionId?: string): ManagedShell | undefined => {
+    const shell = shellManager.get(id);
+    if (!shell || !canSeeShell(shell, sessionId)) return undefined;
+    return shell;
+  };
 
   const tools: ToolDef[] = [
     {
@@ -447,7 +465,7 @@ export function createToolRegistry(projectRoot: string): ToolRegistry {
     {
       name: 'shell',
       description:
-        'Run a shell command with the project root as the working directory. Useful for tests, builds, git, and inspecting command output. Commands require user permission and can access files outside the project.',
+        'Run a shell command with the project root as the working directory. Useful for tests, builds, git, and inspecting command output. Commands require user permission and can access files outside the project. Long-running server commands (for example "npm run dev") keep running in the background: the result returns their initial output and a shell id for shell_output and shell_stop.',
       schema: shellSchema,
       example: 'shell({"command":"npm test"})',
       needsPermission: () => true,
@@ -460,96 +478,179 @@ export function createToolRegistry(projectRoot: string): ToolRegistry {
         if (signal?.aborted) return fail('Command canceled.');
 
         const timeoutMs = args.timeout_ms ?? SHELL_DEFAULT_TIMEOUT_MS;
-        const isWindows = process.platform === 'win32';
-        const executable = isWindows ? 'cmd.exe' : '/bin/sh';
-        const shellArgs = isWindows ? ['/d', '/s', '/c', args.command] : ['-c', args.command];
+        const longRunning = isLikelyLongRunningCommand(args.command);
+
+        let shell: ManagedShell;
+        try {
+          shell = shellManager.start({
+            command: args.command,
+            cwd: root,
+            ...(context?.sessionId ? { sessionId: context.sessionId } : {}),
+            ...(context?.callId ? { callId: context.callId } : {}),
+          });
+        } catch (error) {
+          return fail(`Could not start shell: ${errorMessage(error)}`);
+        }
 
         return await new Promise<ToolOutcome>((resolve) => {
-          let child: ChildProcess;
-          try {
-            child = spawn(executable, shellArgs, {
-              cwd: root,
-              env: { ...process.env, TERM: process.env.TERM || 'dumb' },
-              stdio: ['ignore', 'pipe', 'pipe'],
-              detached: !isWindows,
-            });
-          } catch (error) {
-            resolve(fail(`Could not start shell: ${errorMessage(error)}`));
-            return;
-          }
-
-          let output = '';
-          let truncated = false;
           let settled = false;
-          let timedOut = false;
-          let aborted = false;
+          let timeoutTimer: NodeJS.Timeout | undefined;
+          let readyTimer: NodeJS.Timeout | undefined;
+          let startTimer: NodeJS.Timeout | undefined;
+          let unsubscribeOutput: () => void = () => {};
 
-          const append = (chunk: string) => {
-            if (truncated) return;
-            output += chunk;
-            if (output.length > SHELL_OUTPUT_LIMIT) {
-              output = output.slice(0, SHELL_OUTPUT_LIMIT);
-              truncated = true;
-            }
+          const cleanup = () => {
+            if (timeoutTimer) clearTimeout(timeoutTimer);
+            if (readyTimer) clearTimeout(readyTimer);
+            if (startTimer) clearTimeout(startTimer);
+            unsubscribeOutput();
+            signal?.removeEventListener('abort', onAbort);
           };
-          child.stdout?.setEncoding('utf8');
-          child.stderr?.setEncoding('utf8');
-          child.stdout?.on('data', append);
-          child.stderr?.on('data', append);
-
-          const timer = setTimeout(() => {
-            timedOut = true;
-            killShellProcess(child);
-          }, timeoutMs);
-          const onAbort = () => {
-            aborted = true;
-            killShellProcess(child);
-          };
-          signal?.addEventListener('abort', onAbort, { once: true });
 
           const finish = (outcome: ToolOutcome) => {
             if (settled) return;
             settled = true;
-            clearTimeout(timer);
-            signal?.removeEventListener('abort', onAbort);
+            cleanup();
             resolve(outcome);
           };
 
-          child.on('error', (error) => {
-            finish(fail(`Could not run command: ${errorMessage(error)}`));
+          const background = () => {
+            if (settled || shell.currentStatus !== 'running') return;
+            shell.markBackground();
+            const details = shell.formattedOutput();
+            const lines = [
+              `Command is still running in the background (shell ${shell.id}).`,
+            ];
+            if (details) lines.push(details);
+            lines.push(
+              'Do not wait for it to exit. The user can inspect or stop it from the Shell indicator in the UI, or you can stop it with shell_stop.',
+            );
+            finish(ok(lines.join('\n')));
+          };
+
+          const scheduleBackground = () => {
+            if (settled || readyTimer || shell.currentStatus !== 'running') return;
+            readyTimer = setTimeout(() => {
+              background();
+            }, SHELL_SERVER_READY_SETTLE_MS);
+          };
+
+          const onAbort = () => {
+            if (settled) return;
+            shell.kill('abort');
+          };
+          signal?.addEventListener('abort', onAbort, { once: true });
+
+          unsubscribeOutput = shell.onOutput(() => {
+            if (settled) return;
+            if (shell.currentStatus === 'running' && looksLikeServerReady(shell.currentOutput)) {
+              scheduleBackground();
+            }
           });
 
-          child.on('close', (code, closeSignal) => {
-            const cleaned = output.replace(/\r?\n$/, '');
-            const notice = truncated
-              ? `${cleaned ? '\n' : ''}...[output truncated at ${SHELL_OUTPUT_LIMIT} characters]`
-              : '';
-            const details = `${cleaned}${notice}`;
+          if (longRunning) {
+            startTimer = setTimeout(() => {
+              background();
+            }, Math.min(SHELL_SERVER_START_TIMEOUT_MS, timeoutMs));
+          }
 
-            if (aborted) {
-              finish(fail(details ? `Command canceled.\n${details}` : 'Command canceled.'));
+          timeoutTimer = setTimeout(() => {
+            if (settled) return;
+            shell.kill('timeout');
+          }, timeoutMs);
+
+          // A server command may have printed a ready banner before we subscribed.
+          if (looksLikeServerReady(shell.currentOutput)) {
+            scheduleBackground();
+          }
+
+          void shell.waitForExit().then(() => {
+            if (settled) return;
+            const details = shell.formattedOutput();
+            const withDetails = (prefix: string) => (details ? `${prefix}\n${details}` : prefix);
+
+            if (shell.currentStopReason === 'abort') {
+              finish(fail(withDetails('Command canceled.')));
               return;
             }
-            if (timedOut) {
-              finish(
-                fail(
-                  `Command timed out after ${timeoutMs}ms.${details ? `\n${details}` : ''}`,
-                ),
-              );
+            if (shell.currentStopReason === 'timeout') {
+              finish(fail(withDetails(`Command timed out after ${timeoutMs}ms.`)));
               return;
             }
-            if (code === 0) {
+            if (shell.currentStopReason === 'manual') {
+              finish(fail(withDetails('Command stopped.')));
+              return;
+            }
+
+            const info = shell.info();
+            if (info.exitCode === 0) {
               finish(ok(details || 'Command exited with code 0.'));
               return;
             }
-
             const status =
-              code !== null
-                ? `Command exited with code ${code}.`
-                : `Command terminated by signal ${closeSignal ?? 'unknown'}.`;
-            finish(fail(details ? `${status}\n${details}` : status));
+              info.exitCode !== null
+                ? `Command exited with code ${info.exitCode}.`
+                : info.exitSignal
+                  ? `Command terminated by signal ${info.exitSignal}.`
+                  : 'Command failed to start.';
+            finish(fail(withDetails(status)));
           });
         });
+      },
+    },
+    {
+      name: 'shell_output',
+      description:
+        'Read the output and status of a background shell started by the shell tool. Omit id to list running shells.',
+      schema: shellOutputSchema,
+      example: 'shell_output({"id":"sh_1a2b3c4d"})',
+      needsPermission: () => false,
+      preview: () => '',
+      run: async (args: z.infer<typeof shellOutputSchema>, context?: ToolRunContext) => {
+        if (!args.id) {
+          const shells = shellManager
+            .list(context?.sessionId)
+            .filter(
+              (shell) =>
+                !context?.sessionId ||
+                !shell.sessionId ||
+                shell.sessionId === context.sessionId,
+            );
+          if (shells.length === 0) return ok('No shells have been started.');
+          return ok(
+            shells
+              .map(
+                (shell) =>
+                  `${shell.id} [${shell.status}] ${shell.command} (started ${shell.startedAt})`,
+              )
+              .join('\n'),
+          );
+        }
+
+        const shell = findVisibleShell(args.id, context?.sessionId);
+        if (!shell) return fail(`Shell not found: ${args.id}`);
+
+        const info = shell.info();
+        const header = `${info.id} [${info.status}] ${info.command}`;
+        return ok(info.output ? `${header}\n${info.output}` : `${header}\n(no output yet)`);
+      },
+    },
+    {
+      name: 'shell_stop',
+      description: 'Stop a background shell started by the shell tool.',
+      schema: shellStopSchema,
+      example: 'shell_stop({"id":"sh_1a2b3c4d"})',
+      needsPermission: () => false,
+      preview: () => '',
+      run: async (args: z.infer<typeof shellStopSchema>, context?: ToolRunContext) => {
+        const shell = findVisibleShell(args.id, context?.sessionId);
+        if (!shell) return fail(`Shell not found: ${args.id}`);
+        if (shell.currentStatus !== 'running') {
+          return ok(`Shell ${args.id} is already ${shell.currentStatus}.`);
+        }
+        shell.kill('manual');
+        await shell.waitForExit();
+        return ok(`Stopped shell ${args.id} (${shell.command}).`);
       },
     },
   ];

@@ -8,6 +8,7 @@ import {
   SHELL_OUTPUT_LIMIT,
   type ToolRegistry,
 } from '../src/tools.js';
+import { ShellManager } from '../src/shells.js';
 
 let root: string;
 let outside: string;
@@ -25,7 +26,7 @@ afterEach(async () => {
 });
 
 describe('tool registry', () => {
-  it('exposes the six tools, permission flags, and Ollama tool schemas', () => {
+  it('exposes the eight tools, permission flags, and Ollama tool schemas', () => {
     expect(tools.names()).toEqual([
       'list_dir',
       'read_file',
@@ -33,6 +34,8 @@ describe('tool registry', () => {
       'edit_file',
       'delete_path',
       'shell',
+      'shell_output',
+      'shell_stop',
     ]);
     expect(tools.get('list_dir')?.needsPermission({ path: '.' })).toBe(false);
     expect(tools.get('read_file')?.needsPermission({ path: 'a.ts' })).toBe(false);
@@ -40,6 +43,8 @@ describe('tool registry', () => {
     expect(tools.get('edit_file')?.needsPermission({ path: 'a.ts', old: 'a', new: 'b' })).toBe(true);
     expect(tools.get('delete_path')?.needsPermission({ path: 'a.ts' })).toBe(true);
     expect(tools.get('shell')?.needsPermission({ command: 'ls' })).toBe(true);
+    expect(tools.get('shell_output')?.needsPermission({})).toBe(false);
+    expect(tools.get('shell_stop')?.needsPermission({ id: 'sh_1' })).toBe(false);
 
     const definitions = tools.toOllamaTools();
     expect(definitions.map((tool) => tool.function.name)).toEqual(tools.names());
@@ -49,6 +54,8 @@ describe('tool registry', () => {
     expect(write?.function.parameters?.properties).toHaveProperty('content');
     const shell = definitions.find((tool) => tool.function.name === 'shell');
     expect(shell?.function.parameters?.properties).toHaveProperty('command');
+    const shellStop = definitions.find((tool) => tool.function.name === 'shell_stop');
+    expect(shellStop?.function.parameters?.properties).toHaveProperty('id');
   });
 });
 
@@ -491,6 +498,55 @@ describe('shell', () => {
     expect(canceled.output).toContain('canceled');
   });
 
+  it('backgrounds long-running server commands and lets the model inspect or stop them', async () => {
+    const manager = new ShellManager();
+    const registry = createToolRegistry(root, { shells: manager });
+
+    const result = await registry.execute('shell', {
+      command: `node -e "console.log('Local: http://localhost:4321/'); setInterval(() => {}, 1000)"`,
+      timeout_ms: 30000,
+    }, { sessionId: 'session-1', callId: 'call-1' });
+
+    expect(result.ok).toBe(true);
+    expect(result.output).toContain('still running in the background');
+    expect(result.output).toContain('http://localhost:4321');
+    expect(result.output).toMatch(/shell sh_[0-9a-f]{8}/);
+
+    const shells = manager.list('session-1');
+    expect(shells).toHaveLength(1);
+    const running = shells[0]!;
+    expect(running.status).toBe('running');
+    expect(running.background).toBe(true);
+    expect(running.command).toContain('localhost:4321');
+    expect(manager.list('other-session')).toEqual([]);
+
+    const output = await registry.execute(
+      'shell_output',
+      { id: running.id },
+      { sessionId: 'session-1' },
+    );
+    expect(output.ok).toBe(true);
+    expect(output.output).toContain('[running]');
+    expect(output.output).toContain('http://localhost:4321');
+
+    const stopped = await registry.execute(
+      'shell_stop',
+      { id: running.id },
+      { sessionId: 'session-1' },
+    );
+    expect(stopped.ok).toBe(true);
+    expect(stopped.output).toContain(`Stopped shell ${running.id}`);
+
+    const final = manager.list('session-1')[0]!;
+    expect(final.status).toBe('stopped');
+    expect(final.background).toBe(true);
+    expect(final.stopReason).toBe('manual');
+    expect(await registry.execute('shell_output', { id: running.id }, { sessionId: 'other' })).toMatchObject({
+      ok: false,
+    });
+    manager.dispose();
+  });
+
   it('truncates large output', async () => {
     const result = await tools.execute('shell', {
       command: "node -e \"process.stdout.write('a'.repeat(40000))\"",
@@ -509,6 +565,7 @@ describe('argument validation', () => {
     ['edit_file', { path: 'hello.ts', old: '', new: 'x' }],
     ['delete_path', { path: 42 }],
     ['shell', { command: '' }],
+    ['shell_stop', {}],
   ];
 
   it.each(badCases)('returns an example call for invalid %s arguments', async (name, args) => {

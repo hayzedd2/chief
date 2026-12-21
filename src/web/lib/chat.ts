@@ -1,4 +1,4 @@
-import type { PermissionDecider, UiEvent } from './types';
+import type { PermissionDecider, ShellInfo, ShellNotice, UiEvent } from './types';
 
 export const DEFAULT_MODEL = 'qwen3.5:4b';
 
@@ -45,10 +45,14 @@ export interface ChatController {
   currentSessionId: string | null;
   serverError: string | null;
   connected: boolean;
+  shells: ShellInfo[];
+  shellNotices: ShellNotice[];
   setModel(model: string): void;
   setThink(think: boolean): void;
   refreshFiles(): Promise<string[]>;
   refreshSessions(): Promise<void>;
+  refreshShells(): Promise<void>;
+  stopShell(id: string): Promise<void>;
   switchProject(path: string): Promise<SwitchProjectResult>;
   pickProject(): Promise<SwitchProjectResult>;
   send(text: string, attachments?: string[]): Promise<boolean>;

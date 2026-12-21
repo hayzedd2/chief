@@ -871,6 +871,78 @@ describe('session API', () => {
     });
   });
 
+  it('tracks background shells per session and stops them through the HTTP API', async () => {
+    const command = `node -e "console.log('Local: http://localhost:4321/'); setInterval(() => {}, 1000)"`;
+    const { baseUrl } = await startServer([
+      { tool_calls: [{ name: 'shell', arguments: { command, timeout_ms: 30000 } }] },
+      { content: 'The dev server is running at http://localhost:4321.' },
+    ]);
+    const session = await createSession(baseUrl);
+
+    const events = await postChat(baseUrl, session.id, 'Start the dev server', async (event) => {
+      if (event.type !== 'permission_request') return;
+      const response = await fetch(`${baseUrl}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: event.id, decision: 'allow_once' }),
+      });
+      expect(response.status).toBe(200);
+    });
+
+    const result = events.find((event) => event.type === 'tool_result');
+    expect(result).toMatchObject({ type: 'tool_result', ok: true });
+    if (result?.type === 'tool_result') {
+      expect(result.output).toContain('still running in the background');
+      expect(result.output).toContain('http://localhost:4321');
+    }
+    expect(events.at(-2)).toMatchObject({
+      type: 'assistant_text',
+      text: 'The dev server is running at http://localhost:4321.',
+    });
+
+    const listResponse = await fetch(`${baseUrl}/shells?sessionId=${session.id}`);
+    expect(listResponse.status).toBe(200);
+    const listed = await json<{ shells: Array<Record<string, any>> }>(listResponse);
+    expect(listed.shells).toHaveLength(1);
+    const shell = listed.shells[0]!;
+    expect(shell).toMatchObject({
+      command,
+      status: 'running',
+      background: true,
+      sessionId: session.id,
+    });
+    expect(shell.output).toContain('http://localhost:4321');
+
+    expect(
+      await json(await fetch(`${baseUrl}/shells?sessionId=someone-else`)),
+    ).toEqual({ shells: [] });
+
+    const stopResponse = await fetch(`${baseUrl}/shells/${shell.id}/stop`, {
+      method: 'POST',
+    });
+    expect(stopResponse.status).toBe(200);
+    expect(await stopResponse.json()).toEqual({ ok: true, stopped: true });
+
+    let stopped: Record<string, any> | undefined;
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      const current = await json<{ shells: Array<Record<string, any>> }>(
+        await fetch(`${baseUrl}/shells?sessionId=${session.id}`),
+      );
+      stopped = current.shells.find((entry) => entry.id === shell.id);
+      if (stopped?.status === 'stopped') break;
+      await sleep(25);
+    }
+    expect(stopped).toMatchObject({
+      id: shell.id,
+      status: 'stopped',
+      background: true,
+      stopReason: 'manual',
+    });
+
+    const missing = await fetch(`${baseUrl}/shells/sh_missing/stop`, { method: 'POST' });
+    expect(missing.status).toBe(404);
+  });
+
   it('validates requests and rejects unknown sessions', async () => {
     const { baseUrl } = await startServer([]);
     const missing = await fetch(`${baseUrl}/sessions`, { method: 'POST' });

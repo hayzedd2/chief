@@ -8,7 +8,7 @@ import {
 } from '../lib/chat';
 import { projectNameFromPath } from '../lib/project';
 import { parseSessionPath, sessionPath } from '../lib/sessionRoute';
-import type { PermissionDecider, UiEvent } from '../lib/types';
+import type { PermissionDecider, ShellInfo, ShellNotice, UiEvent } from '../lib/types';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -51,6 +51,42 @@ function parseSessionList(data: unknown): SessionSummary[] {
   });
 }
 
+function parseShells(data: unknown): ShellInfo[] {
+  if (!isRecord(data) || !Array.isArray(data.shells)) return [];
+  return data.shells.flatMap((entry): ShellInfo[] => {
+    if (!isRecord(entry)) return [];
+    if (
+      typeof entry.id !== 'string' ||
+      typeof entry.command !== 'string' ||
+      typeof entry.startedAt !== 'string'
+    ) {
+      return [];
+    }
+    const status = entry.status;
+    if (
+      status !== 'running' &&
+      status !== 'finished' &&
+      status !== 'failed' &&
+      status !== 'stopped'
+    ) {
+      return [];
+    }
+    return [
+      {
+        id: entry.id,
+        command: entry.command,
+        pid: typeof entry.pid === 'number' ? entry.pid : null,
+        startedAt: entry.startedAt,
+        endedAt: typeof entry.endedAt === 'string' ? entry.endedAt : null,
+        status,
+        exitCode: typeof entry.exitCode === 'number' ? entry.exitCode : null,
+        background: Boolean(entry.background),
+        output: typeof entry.output === 'string' ? entry.output : '',
+      },
+    ];
+  });
+}
+
 function tokensFromEvents(events: readonly UiEvent[]): number {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]!;
@@ -78,6 +114,9 @@ export function useChat(): ChatController {
   const [currentSessionId, setCurrentSessionId] = useState<string | null>(
     initialSessionRef.current,
   );
+  const [shells, setShells] = useState<ShellInfo[]>([]);
+  const [shellNotices, setShellNotices] = useState<ShellNotice[]>([]);
+  const hasRunningShell = shells.some((shell) => shell.status === 'running');
 
   const activeRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
@@ -85,6 +124,8 @@ export function useChat(): ChatController {
   const currentSessionIdRef = useRef<string | null>(initialSessionRef.current);
   const loadSeqRef = useRef(0);
   const filesSeqRef = useRef(0);
+  const shellsRef = useRef<ShellInfo[]>([]);
+  const seenEndedShellsRef = useRef<Set<string>>(new Set());
 
   const refreshFiles = useCallback(async (): Promise<string[]> => {
     const seq = filesSeqRef.current + 1;
@@ -100,6 +141,51 @@ export function useChat(): ChatController {
       return list;
     } catch {
       return [];
+    }
+  }, []);
+
+  const refreshShells = useCallback(async (): Promise<void> => {
+    const sessionId = currentSessionIdRef.current;
+    if (!sessionId) {
+      if (shellsRef.current.length > 0) {
+        shellsRef.current = [];
+        setShells([]);
+      }
+      return;
+    }
+    try {
+      const response = await fetch(`/shells?sessionId=${encodeURIComponent(sessionId)}`);
+      if (!response.ok) return;
+      if (currentSessionIdRef.current !== sessionId) return;
+      const list = parseShells((await response.json()) as unknown);
+      const previous = new Map(shellsRef.current.map((shell) => [shell.id, shell]));
+      const notices: ShellNotice[] = [];
+      for (const shell of list) {
+        const before = previous.get(shell.id);
+        if (
+          before &&
+          before.status === 'running' &&
+          shell.status !== 'running' &&
+          !seenEndedShellsRef.current.has(shell.id)
+        ) {
+          seenEndedShellsRef.current.add(shell.id);
+          if (before.background || shell.status === 'stopped') {
+            notices.push({
+              id: shell.id,
+              command: shell.command,
+              status: shell.status,
+              exitCode: shell.exitCode,
+            });
+          }
+        }
+      }
+      shellsRef.current = list;
+      setShells(list);
+      if (notices.length > 0) {
+        setShellNotices((prev) => [...prev, ...notices]);
+      }
+    } catch {
+      // Keep the previous shell state while the backend is unreachable.
     }
   }, []);
 
@@ -275,6 +361,23 @@ export function useChat(): ChatController {
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
   }, [loadSession, resetToDraft]);
+
+  useEffect(() => {
+    shellsRef.current = [];
+    setShells([]);
+    setShellNotices([]);
+    if (currentSessionId) void refreshShells();
+  }, [currentSessionId, refreshShells]);
+
+  useEffect(() => {
+    if (!connected || !currentSessionId) return;
+    void refreshShells();
+    if (!active && !hasRunningShell) return;
+    const interval = window.setInterval(() => {
+      void refreshShells();
+    }, 750);
+    return () => window.clearInterval(interval);
+  }, [active, connected, currentSessionId, hasRunningShell, refreshShells]);
 
   const send = useCallback(
     async (text: string, attachments: string[] = []): Promise<boolean> => {
@@ -575,6 +678,23 @@ export function useChat(): ChatController {
     }
   }, [refreshFiles]);
 
+  const stopShell = useCallback(
+    async (id: string): Promise<void> => {
+      try {
+        const response = await fetch(`/shells/${encodeURIComponent(id)}/stop`, {
+          method: 'POST',
+        });
+        if (!response.ok && response.status !== 404) {
+          throw new Error(await readErrorMessage(response, 'Could not stop shell'));
+        }
+        await refreshShells();
+      } catch (cause) {
+        setServerError(cause instanceof Error ? cause.message : 'Could not stop shell.');
+      }
+    },
+    [refreshShells],
+  );
+
   const decide = useCallback<PermissionDecider>(async (id, decision) => {
     const response = await fetch('/approve', {
       method: 'POST',
@@ -601,10 +721,14 @@ export function useChat(): ChatController {
     currentSessionId,
     serverError,
     connected,
+    shells,
+    shellNotices,
     setModel,
     setThink,
     refreshFiles,
     refreshSessions,
+    refreshShells,
+    stopShell,
     switchProject,
     pickProject,
     send,

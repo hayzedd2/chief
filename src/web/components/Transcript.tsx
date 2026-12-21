@@ -1,10 +1,15 @@
-import { CircleAlert } from 'lucide-react';
+import { Check, CircleAlert, CircleX, Square } from 'lucide-react';
 import { AssistantMessage } from '@/components/AssistantMessage';
 import { ToolGroup } from '@/components/ToolGroup';
 import { UserMessage } from '@/components/UserMessage';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Separator } from '@/components/ui/separator';
-import type { DisplayItem, PermissionDecider } from '@/lib/types';
+import {
+  shellNoticeLabel,
+  type DisplayItem,
+  type PermissionDecider,
+  type ShellNotice,
+} from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { Blocks } from "loading-dev";
 
@@ -12,6 +17,7 @@ import { Blocks } from "loading-dev";
 interface TranscriptProps {
   items: DisplayItem[];
   active: boolean;
+  shellNotices: ShellNotice[];
   onDecision: PermissionDecider;
 }
 
@@ -19,7 +25,7 @@ function itemSpacing(type: DisplayItem['type']): string {
   return type === 'user' || type === 'divider' ? 'mt-9' : 'mt-5';
 }
 
-export function Transcript({ items, active, onDecision }: TranscriptProps) {
+export function Transcript({ items, active, shellNotices, onDecision }: TranscriptProps) {
   return (
     <div className="flex flex-col">
       {items.map((item, index) => {
@@ -72,6 +78,28 @@ export function Transcript({ items, active, onDecision }: TranscriptProps) {
             );
         }
       })}
+
+      {shellNotices.map((notice) => (
+        <div
+          key={`shell-notice-${notice.id}`}
+          role="status"
+          className={cn(
+            'flex items-start gap-2 text-xs text-muted-foreground',
+            items.length > 0 && 'mt-4',
+          )}
+        >
+          <span className="mt-0.5 inline-flex shrink-0" aria-hidden="true">
+            {notice.status === 'stopped' ? (
+              <Square className="size-3 fill-current" />
+            ) : notice.status === 'failed' ? (
+              <CircleX className="size-3.5 text-destructive" />
+            ) : (
+              <Check className="size-3.5" />
+            )}
+          </span>
+          <span className="min-w-0 break-words">{shellNoticeLabel(notice)}</span>
+        </div>
+      ))}
 
       {active ? (
         <div

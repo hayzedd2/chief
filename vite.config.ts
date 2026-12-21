@@ -23,6 +23,7 @@ export default defineConfig({
       '/project': 'http://127.0.0.1:8787',
       '/stop': 'http://127.0.0.1:8787',
       '/sessions': 'http://127.0.0.1:8787',
+      '/shells': 'http://127.0.0.1:8787',
     },
   },
 });

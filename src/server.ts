@@ -17,6 +17,7 @@ import {
   type ProjectInfo,
 } from './project.js';
 import { repairAllSessions, repairInterruptedSession } from './sessions.js';
+import { ShellManager } from './shells.js';
 import { createToolRegistry } from './tools.js';
 
 const DEFAULT_PORT = 8787;
@@ -187,7 +188,8 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
   // Repair any sessions left mid-run before accepting requests.
   repairAllSessions(db);
 
-  const defaultAgent = new Agent({ projectRoot: activeProjectRoot, client });
+  const shells = new ShellManager();
+  const defaultAgent = new Agent({ projectRoot: activeProjectRoot, client, shells });
   let currentModel = options?.model?.trim() || defaultAgent.model;
   let currentThink = options?.think ?? defaultAgent.think;
   let totalTokens = 0;
@@ -372,6 +374,29 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
         return;
       }
 
+      if (method === 'GET' && pathname === '/shells') {
+        const sessionId = url.searchParams.get('sessionId') || undefined;
+        sendJson(res, 200, { shells: shells.list(sessionId) });
+        return;
+      }
+
+      const shellStopMatch = pathname.match(/^\/shells\/([^/]+)\/stop$/);
+      if (method === 'POST' && shellStopMatch) {
+        const shellId = decodeSegment(shellStopMatch[1]!);
+        if (!shellId) {
+          sendJson(res, 400, { error: 'Invalid shell id.' });
+          return;
+        }
+        const shell = shells.get(shellId);
+        if (!shell) {
+          sendJson(res, 404, { error: 'Shell not found.' });
+          return;
+        }
+        const stopped = shells.stop(shellId);
+        sendJson(res, 200, { ok: true, stopped });
+        return;
+      }
+
       const sessionChatMatch = pathname.match(/^\/sessions\/([^/]+)\/chat$/);
       if (method === 'POST' && sessionChatMatch) {
         const sessionId = decodeSegment(sessionChatMatch[1]!);
@@ -418,7 +443,7 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
         const sessionProjectRoot = session.project_root || activeProjectRoot;
         const controller = new AbortController();
         const permissions = getSessionPermissions(sessionId);
-        const runAgent = new Agent({ projectRoot: sessionProjectRoot, client, permissions });
+        const runAgent = new Agent({ projectRoot: sessionProjectRoot, client, permissions, shells });
 
         let agentPrompt = rawPrompt;
         if (attachments.length > 0) {
@@ -562,6 +587,10 @@ export function createChiefServer(options?: ChiefServerOptions): http.Server {
       db.close();
     });
   }
+
+  server.on('close', () => {
+    shells.dispose();
+  });
 
   return server;
 }

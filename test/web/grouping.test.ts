@@ -7,7 +7,11 @@ import {
   isGroupRunning,
   toolDisplayName,
 } from '../../src/web/lib/grouping';
-import type { ToolGroupDisplayItem, UiEvent } from '../../src/web/lib/types';
+import {
+  shellNoticeLabel,
+  type ToolGroupDisplayItem,
+  type UiEvent,
+} from '../../src/web/lib/types';
 
 const start = (id: string, name: string, args: unknown = {}): UiEvent => ({
   type: 'tool_start',
@@ -385,5 +389,17 @@ describe('groupLabel and toolDisplayName', () => {
       { type: 'permission_decision', id: 's2', decision: 'deny' },
     ]);
     expect(countRunningShells(denied)).toBe(0);
+  });
+
+  it('formats shell finished, stopped, and failed notices', () => {
+    expect(
+      shellNoticeLabel({ id: 's1', command: 'npm run dev', status: 'finished', exitCode: 0 }),
+    ).toBe('Shell finished: npm run dev');
+    expect(
+      shellNoticeLabel({ id: 's1', command: 'npm run dev', status: 'stopped', exitCode: null }),
+    ).toBe('Shell stopped: npm run dev');
+    expect(
+      shellNoticeLabel({ id: 's1', command: 'npm test', status: 'failed', exitCode: 2 }),
+    ).toBe('Shell failed (exit 2): npm test');
   });
 });

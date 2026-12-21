@@ -9,6 +9,7 @@ import type { StepEntries, StoredMessage } from './db.js';
 import { PermissionManager } from './permissions.js';
 import { repairInterruptedSession, type SessionDatabase } from './sessions.js';
 import { buildProjectContext, defaultProjectRoot } from './project.js';
+import type { ShellManager } from './shells.js';
 import {
   createToolRegistry,
   type ToolDef,
@@ -29,7 +30,7 @@ export function buildSystemPrompt(projectRoot: string, projectContext = ''): str
     `You are Chief, a coding agent working on the project "${name}" at ${projectRoot}.`,
     'Tool paths are relative to the project root: use "src/index.ts" or "." for the root.',
     'Inspect the project structure and relevant files before making assumptions; follow existing conventions; read a file before editing it; make small complete edits.',
-    'Use the shell tool to run commands such as tests, builds, or git when needed. Commands start in the project root and require user permission; never claim a command succeeded unless its tool result says it did.',
+    'Use the shell tool to run commands such as tests, builds, or git when needed. Commands start in the project root and require user permission. Long-running server commands are returned once they are running in the background; report their URL or status from the output and do not wait for them to exit. Never claim a command succeeded unless its tool result says it did.',
     'Use the tools to inspect, change, or delete files; never claim an action succeeded unless its tool result says it did.',
     'If a tool result says "User denied this action.", say the action was not performed because permission was denied.',
     'If a tool reports an error, explain it briefly. When finished, say what you did.',
@@ -89,6 +90,7 @@ export interface AgentOptions {
   think?: boolean;
   logDir?: string;
   maxIterations?: number;
+  shells?: ShellManager;
 }
 
 /** CHIEF_THINK is off unless explicitly set to a truthy value. */
@@ -164,7 +166,7 @@ export class Agent {
     this.think = options.think ?? readThinkFlag(process.env.CHIEF_THINK);
     this.maxIterations = options.maxIterations ?? MAX_ITERATIONS;
     this.projectRoot = path.resolve(options.projectRoot ?? defaultProjectRoot());
-    this.tools = createToolRegistry(this.projectRoot);
+    this.tools = createToolRegistry(this.projectRoot, { shells: options.shells });
     this.permissions = options.permissions ?? new PermissionManager();
     this.client = options.client ?? new Ollama();
 
@@ -503,7 +505,11 @@ export class Agent {
             }
 
             outcome = allowed
-              ? await this.tools.runValidated(tool, parsedArgs, { signal })
+              ? await this.tools.runValidated(tool, parsedArgs, {
+                  signal,
+                  callId: id,
+                  ...(runOptions.session ? { sessionId: runOptions.session.sessionId } : {}),
+                })
               : { ok: false, output: DENIED_MESSAGE };
           }
 

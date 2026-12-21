@@ -189,6 +189,8 @@ describe('Agent configuration', () => {
       'edit_file',
       'delete_path',
       'shell',
+      'shell_output',
+      'shell_stop',
     ]);
 
     const messages = request.messages!;

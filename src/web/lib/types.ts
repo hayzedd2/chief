@@ -34,6 +34,37 @@ export interface ToolCall {
   permission: ToolPermission | null;
 }
 
+export type ShellStatus = 'running' | 'finished' | 'failed' | 'stopped';
+
+export interface ShellInfo {
+  id: string;
+  command: string;
+  pid: number | null;
+  startedAt: string;
+  endedAt: string | null;
+  status: ShellStatus;
+  exitCode: number | null;
+  background: boolean;
+  output: string;
+}
+
+export interface ShellNotice {
+  id: string;
+  command: string;
+  status: 'finished' | 'failed' | 'stopped';
+  exitCode: number | null;
+}
+
+/** Text for the status line shown beneath the transcript when a shell ends. */
+export function shellNoticeLabel(notice: ShellNotice): string {
+  if (notice.status === 'stopped') return `Shell stopped: ${notice.command}`;
+  if (notice.status === 'failed') {
+    const code = notice.exitCode !== null ? ` (exit ${notice.exitCode})` : '';
+    return `Shell failed${code}: ${notice.command}`;
+  }
+  return `Shell finished: ${notice.command}`;
+}
+
 export interface UserDisplayItem {
   type: 'user';
   id: string;

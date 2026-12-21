@@ -79,11 +79,13 @@ npm run smoke    # Verify the model returns a list_dir tool call; prints PASS or
 
 ## Behavior
 
-- Tools: `list_dir`, `read_file`, `write_file`, `edit_file`, `delete_path`, `shell`.
+- Tools: `list_dir`, `read_file`, `write_file`, `edit_file`, `delete_path`, `shell`, `shell_output`, `shell_stop`.
 - File tools work in the selected project folder. Tool paths are relative to that project root (use `src/index.ts` or `.` for the root). Paths are resolved with real paths and confined to the project root; `../`, outside absolute paths, and escaping symlinks are rejected.
-- The `shell` tool runs commands with `/bin/sh -c` from the selected project folder (not OS-sandboxed, so shell commands can access outside the project). Commands default to a 120s timeout, output is truncated at 30,000 characters, and the UI shows a floating running-shell loader above the composer while a command executes.
+- The `shell` tool runs commands with `/bin/sh -c` from the selected project folder (not OS-sandboxed, so shell commands can access outside the project). Commands default to a 120s timeout and output is truncated at 30,000 characters.
+- Long-running server commands (for example `npm run dev`, `vite`, `next dev`, `python -m http.server`, or any command that prints a local URL/ready banner and stays alive) are kept running in the background. The tool returns their initial output immediately with a shell id instead of waiting for them to exit, so the model can report that the server started. The model can inspect or stop background shells with `shell_output` and `shell_stop`.
+- The UI shows a floating running-shell loader above the composer while any shell is active (including background servers after the response). Clicking it opens a panel with each command, elapsed time, pid, live output, and a Stop button. Stopping or finishing a background shell shows a "Shell stopped" / "Shell finished" / "Shell failed" line beneath the response.
 - Before each run, Chief refreshes a bounded project context snapshot (project tree and excerpts from key files such as `README.md`, `package.json`, `pyproject.toml`, `Cargo.toml`, and `go.mod`) in the system prompt.
-- `write_file`, `edit_file`, `delete_path`, and `shell` require permission. `list_dir` and `read_file` are auto-allowed.
+- `write_file`, `edit_file`, `delete_path`, and `shell` require permission. `list_dir`, `read_file`, `shell_output`, and `shell_stop` are auto-allowed.
 - `read_file` stops at 20,000 characters.
 - `edit_file` requires `old` to match exactly once; otherwise the model is told to read the file again.
 - Invalid tool arguments return a readable error with a valid example call.
@@ -99,6 +101,7 @@ src/
   events.ts       typed event contract shared by the agent and UI
   permissions.ts  allow once / always / deny broker
   project.ts      folder validation, project context, directory/file listing
+  shells.ts       background/foreground shell process manager
   tools.ts        project sandbox, tool registry, and file/shell tools
   agent.ts        message loop, guards, and session logging
   db.ts           SQLite sessions, messages, events, and settings

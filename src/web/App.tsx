@@ -1,18 +1,18 @@
 import { ArrowDown, ChevronDown, CircleAlert } from 'lucide-react';
-import { Blocks } from 'loading-dev';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Composer } from '@/components/Composer';
 import { ProjectDrawer } from '@/components/ProjectDrawer';
 import { ProjectPickerDialog } from '@/components/ProjectPickerDialog';
 import { SessionHeader } from '@/components/SessionHeader';
 import { SessionSidebar } from '@/components/SessionSidebar';
+import { ShellIndicator } from '@/components/ShellIndicator';
 import { SidebarRevealTrigger } from '@/components/SidebarRevealTrigger';
 import { Transcript } from '@/components/Transcript';
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable';
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useChat } from '@/hooks/useChat';
-import { countRunningShells, groupEvents } from '@/lib/grouping';
+import { groupEvents } from '@/lib/grouping';
 import { loadRecentProjects, rememberRecentProject } from '@/lib/project';
 
 function deriveSessionTitle(items: ReturnType<typeof groupEvents>): string {
@@ -25,7 +25,6 @@ function deriveSessionTitle(items: ReturnType<typeof groupEvents>): string {
 export default function App() {
   const chat = useChat();
   const items = useMemo(() => groupEvents(chat.events), [chat.events]);
-  const runningShells = useMemo(() => countRunningShells(items), [items]);
   const isEmpty = items.length === 0;
   const currentSummary = chat.currentSessionId
     ? chat.sessions.find((session) => session.id === chat.currentSessionId)
@@ -104,19 +103,7 @@ export default function App() {
 
   const composer = (
     <div className="relative">
-      {runningShells > 0 ? (
-        <div
-          role="status"
-          aria-live="polite"
-          title={runningShells === 1 ? 'Shell command running' : `${runningShells} shell commands running`}
-          className="absolute bottom-full left-0 z-20 mb-2 inline-flex items-center gap-1.5 rounded-lg border border-[#343434] bg-[#1b1b1b] px-2.5 py-1.5 text-[12px] text-[#d4d4d4] shadow-sm"
-        >
-          <Blocks className="text-muted-foreground" size={14} />
-          <span>
-            {runningShells} {runningShells === 1 ? 'shell' : 'shells'}
-          </span>
-        </div>
-      ) : null}
+      <ShellIndicator shells={chat.shells} onStop={chat.stopShell} />
       <Composer
         model={chat.model}
         models={chat.models}
@@ -278,6 +265,7 @@ export default function App() {
                           <Transcript
                             items={items}
                             active={chat.active}
+                            shellNotices={chat.shellNotices}
                             onDecision={chat.decide}
                           />
                         </div>
