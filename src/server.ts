@@ -497,6 +497,7 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
           Connection: 'keep-alive',
           'X-Accel-Buffering': 'no',
         });
+        res.socket?.setNoDelay(true);
         res.flushHeaders?.();
 
         activeRun = { sessionId, controller, permissions };

@@ -85,6 +85,8 @@ export interface AssistantDisplayItem {
   text: string;
   durationMs?: number;
   tokensPerSecond?: number;
+  /** True while assistant_delta text is still arriving. */
+  streaming?: boolean;
 }
 
 export interface ToolGroupDisplayItem {

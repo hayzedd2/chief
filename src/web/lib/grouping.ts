@@ -127,8 +127,14 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
         closeGroup();
         if (activeAssistant) {
           activeAssistant.text += event.text;
+          activeAssistant.streaming = true;
         } else {
-          activeAssistant = { type: 'assistant', id: `assistant-${index}`, text: event.text };
+          activeAssistant = {
+            type: 'assistant',
+            id: `assistant-${index}`,
+            text: event.text,
+            streaming: true,
+          };
           applyMetrics(activeAssistant, pendingMetrics);
           items.push(activeAssistant);
         }
@@ -138,6 +144,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
         closeGroup();
         if (activeAssistant) {
           activeAssistant.text = event.text;
+          activeAssistant.streaming = false;
           applyMetrics(activeAssistant, pendingMetrics);
           activeAssistant = null;
         } else {
@@ -145,6 +152,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
             type: 'assistant',
             id: `assistant-${index}`,
             text: event.text,
+            streaming: false,
           };
           applyMetrics(item, pendingMetrics);
           items.push(item);

@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { CopyButton } from '@/components/CopyButton';
 import { Markdown } from '@/components/Markdown';
 import { formatDuration, formatTokensPerSecond } from '@/lib/messageMetrics';
@@ -6,16 +7,22 @@ interface AssistantMessageProps {
   text: string;
   durationMs?: number;
   tokensPerSecond?: number;
+  streaming?: boolean;
 }
 
-export function AssistantMessage({ text, durationMs, tokensPerSecond }: AssistantMessageProps) {
+export const AssistantMessage = memo(function AssistantMessage({
+  text,
+  durationMs,
+  tokensPerSecond,
+  streaming = false,
+}: AssistantMessageProps) {
   const hasMetrics =
     (typeof durationMs === 'number' && durationMs > 0) ||
     (typeof tokensPerSecond === 'number' && tokensPerSecond > 0);
 
   return (
     <div className="group/message">
-      <Markdown>{text}</Markdown>
+      <Markdown streaming={streaming}>{text}</Markdown>
       <div className="mt-2 flex items-center gap-2.5" role="group" aria-label="Message actions">
         {hasMetrics ? (
           <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
@@ -37,4 +44,4 @@ export function AssistantMessage({ text, durationMs, tokensPerSecond }: Assistan
       </div>
     </div>
   );
-}
+});

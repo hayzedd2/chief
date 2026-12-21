@@ -21,6 +21,8 @@ export const DEFAULT_MODEL = 'qwen3.5:4b';
 export const MAX_ITERATIONS = 10;
 export const NUM_CTX = 16_384;
 export const TEMPERATURE = 0.2;
+/** Keep the model loaded between requests so the next reply does not wait for a cold start. */
+export const KEEP_ALIVE = '30m';
 export const DENIED_MESSAGE = 'User denied this action.';
 
 /** Build the system prompt for the selected project and its compact context snapshot. */
@@ -191,27 +193,32 @@ export class Agent {
     const displayPrompt = runOptions.displayPrompt ?? prompt;
     let hadStoredMessages = false;
 
-    const projectContext = await buildProjectContext(this.projectRoot);
-    const systemPrompt = buildSystemPrompt(this.projectRoot, projectContext);
+    let systemPrompt: string | null = null;
+    const getSystemPrompt = async (): Promise<string> => {
+      if (systemPrompt === null) {
+        const projectContext = await buildProjectContext(this.projectRoot);
+        systemPrompt = buildSystemPrompt(this.projectRoot, projectContext);
+      }
+      return systemPrompt;
+    };
 
     let messages: Message[];
     if (session) {
       repairInterruptedSession(session.db, session.sessionId);
       const stored = session.db.listMessages(session.sessionId);
       hadStoredMessages = stored.length > 0;
-      messages = hadStoredMessages ? stored : [{ role: 'system', content: systemPrompt }];
+      messages = hadStoredMessages ? stored : [];
       if (messages.length === 0 || messages[0]?.role !== 'system') {
-        messages.unshift({ role: 'system', content: systemPrompt });
-      } else {
-        // Always refresh the system prompt so project context and instructions stay current.
-        messages[0] = { role: 'system', content: systemPrompt };
+        messages.unshift({ role: 'system', content: await getSystemPrompt() });
       }
+      // Keep an existing session's system prompt unchanged so Ollama can reuse
+      // its cached prompt prefix across turns instead of re-reading the whole chat.
     } else {
-      messages = runOptions.history ?? [{ role: 'system', content: systemPrompt }];
+      messages = runOptions.history ?? [];
       if (messages.length === 0 || messages[0]?.role !== 'system') {
-        messages.unshift({ role: 'system', content: systemPrompt });
+        messages.unshift({ role: 'system', content: await getSystemPrompt() });
       } else {
-        messages[0] = { role: 'system', content: systemPrompt };
+        messages[0] = { role: 'system', content: await getSystemPrompt() };
       }
     }
     messages.push({ role: 'user', content: prompt });
@@ -229,7 +236,11 @@ export class Agent {
     if (session) {
       const initialMessages: StoredMessage[] = [];
       if (!hadStoredMessages) {
-        initialMessages.push({ role: 'system', content: systemPrompt });
+        const firstSystem = messages[0];
+        initialMessages.push({
+          role: 'system',
+          content: typeof firstSystem?.content === 'string' ? firstSystem.content : '',
+        });
       }
       initialMessages.push({ role: 'user', content: prompt });
       persist({
@@ -261,6 +272,7 @@ export class Agent {
             messages,
             tools: this.tools.toOllamaTools(),
             think,
+            keep_alive: KEEP_ALIVE,
             stream: true,
             options: {
               num_ctx: NUM_CTX,

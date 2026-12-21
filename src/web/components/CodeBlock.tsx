@@ -11,6 +11,8 @@ interface CodeBlockProps {
   /** Optional max height on the scrollable code area, e.g. "max-h-96". */
   maxHeightClass?: string;
   className?: string;
+  /** Skip syntax highlighting while text is still streaming in. */
+  deferHighlight?: boolean;
 }
 
 export function CodeBlock({
@@ -19,10 +21,11 @@ export function CodeBlock({
   showLineNumbers = false,
   maxHeightClass,
   className,
+  deferHighlight = false,
 }: CodeBlockProps) {
   const html = useMemo(
-    () => highlightToHtml(code, language.id),
-    [code, language.id],
+    () => (deferHighlight ? null : highlightToHtml(code, language.id)),
+    [code, deferHighlight, language.id],
   );
   const lineNumbers = useMemo(
     () =>
@@ -61,10 +64,16 @@ export function CodeBlock({
             </pre>
           ) : null}
           <pre className="min-w-0 flex-1 px-4 py-3.5">
-            <code
-              className="hljs block bg-transparent p-0 font-mono text-[13px] leading-6"
-              dangerouslySetInnerHTML={{ __html: html }}
-            />
+            {html === null ? (
+              <code className="hljs block bg-transparent p-0 font-mono text-[13px] leading-6">
+                {code}
+              </code>
+            ) : (
+              <code
+                className="hljs block bg-transparent p-0 font-mono text-[13px] leading-6"
+                dangerouslySetInnerHTML={{ __html: html }}
+              />
+            )}
           </pre>
         </div>
       </div>

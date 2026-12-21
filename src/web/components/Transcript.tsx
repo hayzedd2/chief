@@ -57,6 +57,7 @@ export function Transcript({
                   text={item.text}
                   durationMs={item.durationMs}
                   tokensPerSecond={item.tokensPerSecond}
+                  streaming={item.streaming}
                 />
               </div>
             );

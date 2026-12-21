@@ -426,6 +426,37 @@ export function useChat(): ChatController {
       let receivedUserMessage = false;
       let sessionId = currentSessionIdRef.current;
 
+      // Coalesce streamed text so fast replies update the transcript ~30 times
+      // per second instead of triggering a full markdown render for every token.
+      let pendingDelta = '';
+      let deltaTimer: number | null = null;
+      const flushPendingDelta = (): void => {
+        if (deltaTimer !== null) {
+          window.clearTimeout(deltaTimer);
+          deltaTimer = null;
+        }
+        if (pendingDelta === '') return;
+        const text = pendingDelta;
+        pendingDelta = '';
+        setEvents((previous) => {
+          const last = previous[previous.length - 1];
+          if (last?.type === 'assistant_delta') {
+            const next = previous.slice();
+            next[next.length - 1] = { ...last, text: last.text + text };
+            return next;
+          }
+          return [...previous, { type: 'assistant_delta', text }];
+        });
+      };
+      const queueDelta = (text: string): void => {
+        pendingDelta += text;
+        if (deltaTimer !== null) return;
+        deltaTimer = window.setTimeout(() => {
+          deltaTimer = null;
+          flushPendingDelta();
+        }, 33);
+      };
+
       try {
         if (!sessionId) {
           const createResponse = await fetch('/sessions', {
@@ -501,6 +532,12 @@ export function useChat(): ChatController {
             }
 
             receivedAny = true;
+            if (event.type === 'assistant_delta') {
+              queueDelta(event.text);
+              continue;
+            }
+            flushPendingDelta();
+
             if (event.type === 'usage') {
               setTokens(event.totalTokens);
             }
@@ -553,6 +590,7 @@ export function useChat(): ChatController {
         if (buffer.trim()) {
           processLine(buffer);
         }
+        flushPendingDelta();
 
         if (stoppedRef.current && !sawInterrupted) {
           setEvents((previous) => [
@@ -568,6 +606,7 @@ export function useChat(): ChatController {
 
         return true;
       } catch (cause) {
+        flushPendingDelta();
         if (controller.signal.aborted || stoppedRef.current) {
           setEvents((previous) => [
             ...previous,
@@ -589,6 +628,11 @@ export function useChat(): ChatController {
         }
         return false;
       } finally {
+        flushPendingDelta();
+        if (deltaTimer !== null) {
+          window.clearTimeout(deltaTimer);
+          deltaTimer = null;
+        }
         if (abortRef.current === controller) {
           abortRef.current = null;
         }

@@ -1,4 +1,11 @@
-import { Children, isValidElement, type ReactNode } from 'react';
+import {
+  Children,
+  createContext,
+  isValidElement,
+  memo,
+  useContext,
+  type ReactNode,
+} from 'react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CodeBlock } from '@/components/CodeBlock';
@@ -12,30 +19,36 @@ function flattenText(node: ReactNode): string {
   return '';
 }
 
-const components: Components = {
-  pre({ children }) {
-    const first = Children.toArray(children)[0];
-    if (isValidElement<{ className?: string; children?: ReactNode }>(first)) {
-      const language = normalizeLanguage(
-        /language-([^\s]+)/.exec(first.props.className ?? '')?.[1],
-      );
-      const code = flattenText(first.props.children).replace(/\n$/, '');
-      return (
-        <CodeBlock
-          code={code}
-          language={language}
-          maxHeightClass="max-h-[26rem]"
-          className="my-4"
-        />
-      );
-    }
+const StreamingContext = createContext(false);
 
-    return (
-      <pre className="my-4 overflow-x-auto rounded-lg border border-border bg-[#171717] p-4 font-mono text-[13px] leading-6">
-        {children}
-      </pre>
+function MarkdownPre({ children }: { children?: ReactNode }) {
+  const streaming = useContext(StreamingContext);
+  const first = Children.toArray(children)[0];
+  if (isValidElement<{ className?: string; children?: ReactNode }>(first)) {
+    const language = normalizeLanguage(
+      /language-([^\s]+)/.exec(first.props.className ?? '')?.[1],
     );
-  },
+    const code = flattenText(first.props.children).replace(/\n$/, '');
+    return (
+      <CodeBlock
+        code={code}
+        language={language}
+        maxHeightClass="max-h-[26rem]"
+        className="my-4"
+        deferHighlight={streaming}
+      />
+    );
+  }
+
+  return (
+    <pre className="my-4 overflow-x-auto rounded-lg border border-border bg-[#171717] p-4 font-mono text-[13px] leading-6">
+      {children}
+    </pre>
+  );
+}
+
+const components: Components = {
+  pre: MarkdownPre,
   h1({ children }) {
     return <h1 className="mt-7 mb-3 text-xl font-semibold tracking-tight first:mt-0">{children}</h1>;
   },
@@ -145,12 +158,20 @@ const components: Components = {
   },
 };
 
-export function Markdown({ children }: { children: string }) {
+export const Markdown = memo(function Markdown({
+  children,
+  streaming = false,
+}: {
+  children: string;
+  streaming?: boolean;
+}) {
   return (
     <div className="markdown-content text-[14px] leading-7 text-[#e0e0e0]">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-        {children}
-      </ReactMarkdown>
+      <StreamingContext.Provider value={streaming}>
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+          {children}
+        </ReactMarkdown>
+      </StreamingContext.Provider>
     </div>
   );
-}
+});

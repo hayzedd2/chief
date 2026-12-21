@@ -265,7 +265,9 @@ describe('groupEvents', () => {
       text: 'Hello **wor',
       durationMs: 4200,
       tokensPerSecond: 12.5,
+      streaming: true,
     });
+    expect(items[1]).toMatchObject({ streaming: false });
   });
 
   it('closes a streamed assistant item before later tool groups and keeps separate final messages apart', () => {

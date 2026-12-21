@@ -271,6 +271,26 @@ describe('Agent session persistence', () => {
     expect(eventSeqs).toEqual(eventSeqs.map((_, index) => index + 1));
   });
 
+  it('keeps the stored system prompt stable across turns so the prompt cache stays warm', async () => {
+    const session = db.createSession('Cache warm');
+    const firstClient = new FakeClient([{ content: 'First reply.' }]);
+    const firstAgent = makeAgent(firstClient);
+    await collectSession(firstAgent, session.id, 'First question');
+
+    // Changing files updates what a fresh snapshot would contain.
+    await writeFile(path.join(workspace, 'added-later.ts'), 'export const value = 1;\n');
+
+    const secondClient = new FakeClient([{ content: 'Second reply.' }]);
+    const secondAgent = makeAgent(secondClient);
+    await collectSession(secondAgent, session.id, 'Second question');
+
+    const firstSystem = firstClient.requests[0]!.messages![0]!.content;
+    const secondSystem = secondClient.requests[0]!.messages![0]!.content;
+    expect(firstSystem).toContain('hello.ts');
+    expect(secondSystem).toBe(firstSystem);
+    expect(secondSystem).not.toContain('added-later.ts');
+  });
+
   it('repairs unfinished tool calls and permission requests, and is idempotent', async () => {
     const session = db.createSession('Interrupted');
     db.appendStep(session.id, {

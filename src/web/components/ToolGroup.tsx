@@ -1,25 +1,69 @@
 import { ChevronRight, LoaderCircle } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { FileChangeList, isFileChangeCall } from '@/components/FileChangeList';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { ToolCallRow } from '@/components/ToolCallRow';
 import { groupLabel, hasPendingPermission, isGroupRunning } from '@/lib/grouping';
-import type { PermissionDecider, ShellInfo, ToolGroupDisplayItem } from '@/lib/types';
+import type {
+  PermissionDecider,
+  ShellInfo,
+  ToolCall,
+  ToolGroupDisplayItem,
+} from '@/lib/types';
 
-export function ToolGroup({
-  group,
-  onDecision,
-  shells,
-  shellsLoaded,
-  onStopShell,
-}: {
+interface ToolGroupProps {
   group: ToolGroupDisplayItem;
   onDecision: PermissionDecider;
   shells?: readonly ShellInfo[];
   shellsLoaded?: boolean;
   onStopShell?: (id: string) => Promise<void>;
-}) {
+}
+
+function sameCall(a: ToolCall, b: ToolCall): boolean {
+  if (
+    a.id !== b.id ||
+    a.name !== b.name ||
+    a.args !== b.args ||
+    a.status !== b.status ||
+    (a.result === null) !== (b.result === null) ||
+    a.result?.ok !== b.result?.ok ||
+    a.result?.output !== b.result?.output ||
+    (a.permission === null) !== (b.permission === null) ||
+    a.permission?.state !== b.permission?.state ||
+    a.permission?.preview !== b.permission?.preview ||
+    a.permission?.decision !== b.permission?.decision
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function sameToolGroup(previous: ToolGroupProps, next: ToolGroupProps): boolean {
+  if (
+    previous.group.id !== next.group.id ||
+    previous.group.calls.length !== next.group.calls.length ||
+    previous.onDecision !== next.onDecision ||
+    previous.onStopShell !== next.onStopShell ||
+    previous.shellsLoaded !== next.shellsLoaded
+  ) {
+    return false;
+  }
+  const hasShell = next.group.calls.some((call) => call.name.startsWith('shell'));
+  if (hasShell && previous.shells !== next.shells) return false;
+  for (let index = 0; index < next.group.calls.length; index += 1) {
+    if (!sameCall(previous.group.calls[index]!, next.group.calls[index]!)) return false;
+  }
+  return true;
+}
+
+export const ToolGroup = memo(function ToolGroup({
+  group,
+  onDecision,
+  shells,
+  shellsLoaded,
+  onStopShell,
+}: ToolGroupProps) {
   const [open, setOpen] = useState(false);
 
   const fileChanges = group.calls.filter(isFileChangeCall);
@@ -110,4 +154,4 @@ export function ToolGroup({
       ) : null}
     </div>
   );
-}
+}, sameToolGroup);

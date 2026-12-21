@@ -6,6 +6,7 @@ import type { ChatRequest, ChatResponse, Message, ToolCall } from 'ollama';
 import {
   Agent,
   DENIED_MESSAGE,
+  KEEP_ALIVE,
   MAX_ITERATIONS,
   NUM_CTX,
   TEMPERATURE,
@@ -178,6 +179,8 @@ describe('Agent configuration', () => {
     const request = client.requests[0]!;
     expect(request.model).toBe('qwen3.5:4b');
     expect(request.options).toEqual({ num_ctx: NUM_CTX, temperature: TEMPERATURE });
+    expect(request.keep_alive).toBe(KEEP_ALIVE);
+    expect(KEEP_ALIVE).toBe('30m');
     expect(NUM_CTX).toBe(16_384);
     expect(TEMPERATURE).toBe(0.2);
     expect(request.think).toBe(false);
