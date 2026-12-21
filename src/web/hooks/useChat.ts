@@ -8,6 +8,11 @@ import {
 } from '../lib/chat';
 import { projectNameFromPath } from '../lib/project';
 import { parseSessionPath, isSettingsPath, sessionPath } from '../lib/sessionRoute';
+import {
+  hasPendingTitles,
+  nextTitlePollDelay,
+  parseSessionList,
+} from '../lib/sessionTitles';
 import type { PermissionDecider, ShellInfo, ShellNotice, UiEvent } from '../lib/types';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -34,21 +39,6 @@ function updateHistory(path: string, replace: boolean): void {
   } else {
     window.history.pushState(null, '', path);
   }
-}
-
-function parseSessionList(data: unknown): SessionSummary[] {
-  if (!Array.isArray(data)) return [];
-  return data.flatMap((entry): SessionSummary[] => {
-    if (!isRecord(entry)) return [];
-    if (typeof entry.id !== 'string' || typeof entry.updated_at !== 'string') return [];
-    return [
-      {
-        id: entry.id,
-        title: typeof entry.title === 'string' ? entry.title : '',
-        updated_at: entry.updated_at,
-      },
-    ];
-  });
 }
 
 function parseShells(data: unknown): ShellInfo[] {
@@ -419,6 +409,32 @@ export function useChat(): ChatController {
     }, 2000);
     return () => window.clearInterval(interval);
   }, [connected, currentSessionId, hasRunningShell, refreshShells]);
+
+  const pendingTitles = hasPendingTitles(sessions);
+
+  useEffect(() => {
+    if (!connected || active || !pendingTitles) return;
+    let cancelled = false;
+    const startedAt = Date.now();
+    let timer: number | null = null;
+
+    const schedule = (): void => {
+      const delay = nextTitlePollDelay(startedAt, Date.now());
+      if (delay === null) return;
+      timer = window.setTimeout(() => {
+        if (cancelled) return;
+        void refreshSessions().finally(() => {
+          if (!cancelled) schedule();
+        });
+      }, delay);
+    };
+
+    schedule();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [active, connected, pendingTitles, refreshSessions]);
 
   const send = useCallback(
     async (text: string, attachments: string[] = []): Promise<boolean> => {

@@ -8,7 +8,7 @@ In plain terms: you tell Chief what you want, it reads the project, proposes cha
 
 - **Chat in the browser or terminal.** The web UI supports streaming replies, a Stop button while the model is writing, model selection, a token counter, and an optional "thinking" mode for models that support it.
 - **Work in any project folder.** Each chat is tied to one project folder. Before a chat starts, you pick a folder from your recent projects or use a native folder picker (macOS) to add a new one.
-- **Keep a chat history.** Sessions are stored in a local SQLite database. You can switch between chats, start new ones, and delete old ones from the sidebar. Chief keeps the model loaded for 30 minutes between requests, so follow-up questions skip model reload delays.
+- **Keep a chat history.** Sessions are stored in a local SQLite database. You can switch between chats, start new ones, and delete old ones from the sidebar. New chats show a placeholder until Chief generates a short title in the background after the first reply. Chief keeps the model loaded for 30 minutes between requests, so follow-up questions skip model reload delays.
 - **Get replies quickly.** Streamed text is batched before rendering, older messages are not redrawn as new text arrives, and code blocks are syntax-highlighted once a reply finishes streaming. Chief uses a stable system prompt to support Ollama's prompt cache.
 - **Browse your project files.** A side panel shows the project's file tree, lets you preview files with syntax highlighting, refresh the listing, and attach files to your message with the paperclip button or by typing `@`. Slash commands like `/new`, `/think`, and `/files` are built into the composer.
 - **Make safe, visible edits.** `write_file`, `edit_file`, and `delete_path` require your approval. File tools are locked inside the chosen project folder, so paths with `../` or absolute paths outside the project are rejected. Changes are shown as syntax-highlighted code and diffs.
@@ -115,6 +115,9 @@ The `shell` tool runs commands with `/bin/sh -c` from the project folder. It is 
 | `CHIEF_THINK` | off | Set to `1`, `true`, `on`, or `yes` to ask the model to think. Thinking is never shown as assistant text; it is only saved to the session log. |
 | `CHIEF_DEBUG` | on | Set to `0`, `false`, `off`, or `no` to disable server console diagnostics. |
 | `CHIEF_LOG_REQUESTS` | off | Set to `1` to print full outgoing model requests to the server console. |
+| `CHIEF_TITLES` | `llm` | Set to `first-message` to skip background model titles and use the trimmed first message as the title. |
+| `CHIEF_TITLE_MODEL` | active model | Optional Ollama model for background title generation. |
+| `CHIEF_TITLE_TIMEOUT_MS` | `20000` | Timeout in milliseconds for each background title attempt. |
 | `CHIEF_PROJECT` | current folder | Starting project folder for the server (overridden by `--project`). |
 | `CHIEF_DB_PATH` | `./data/chief.db` | Where the SQLite chat database is stored. |
 | `PORT` | `8787` | Port the web server listens on. |
@@ -175,6 +178,8 @@ src/
   project.ts      folder validation and file listing
   server.ts       HTTP/SSE API and static UI server
   sessions.ts     session event and message bookkeeping
+  titleQueue.ts   background session title scheduling and retries
+  titles.ts       title prompt, sanitizer, and model request
   shells.ts       background process manager, output buffers, stop handling
   smoke.ts        real-model tool-calling check
   tools.ts        file sandbox and all tool definitions

@@ -20,9 +20,12 @@ export interface SwitchProjectResult {
   projectRoot?: string;
 }
 
+export type TitleStatus = 'pending' | 'done';
+
 export interface SessionSummary {
   id: string;
   title: string;
+  title_status: TitleStatus;
   updated_at: string;
 }
 

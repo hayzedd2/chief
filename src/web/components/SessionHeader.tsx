@@ -5,6 +5,7 @@ import {
   Plus,
   Brain,
 } from 'lucide-react';
+import { SessionTitleText } from '@/components/SessionTitleText';
 import { SidebarRevealTrigger } from '@/components/SidebarRevealTrigger';
 import { Button } from '@/components/ui/button';
 import {
@@ -14,12 +15,14 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import type { TitleStatus } from '@/lib/chat';
 import { getContextUsage } from '@/lib/contextUsage';
 import { cn } from '@/lib/utils';
 
 interface SessionHeaderProps {
   projectName: string;
   title: string;
+  titleStatus: TitleStatus;
   tokens: number;
   contextSize: number;
   connected: boolean;
@@ -41,6 +44,7 @@ function formatTokens(count: number): string {
 export function SessionHeader({
   projectName,
   title,
+  titleStatus,
   tokens,
   contextSize,
   connected,
@@ -73,9 +77,11 @@ export function SessionHeader({
         />
         <span className="shrink-0 text-[13px] text-[#8f8f8f]">{projectName}</span>
         <span className="shrink-0 text-[13px] text-[#555555]">/</span>
-        <span className="min-w-0 truncate text-[13px] font-medium text-[#e4e4e4]">
-          {title}
-        </span>
+        <SessionTitleText
+          title={title}
+          status={titleStatus}
+          className="min-w-0 text-[13px] font-medium text-[#e4e4e4]"
+        />
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

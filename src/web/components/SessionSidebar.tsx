@@ -30,8 +30,10 @@ import {
   SidebarTrigger,
 } from '@/components/ui/sidebar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { SessionTitleText } from '@/components/SessionTitleText';
 import { createAvatarGradient } from '@/lib/avatar';
 import type { SessionSummary } from '@/lib/chat';
+import { sessionTitleText } from '@/lib/sessionTitles';
 import { cn } from '@/lib/utils';
 
 interface SessionSidebarProps {
@@ -87,7 +89,7 @@ function SessionSidebarItem({
 }: SessionSidebarItemProps) {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const title = session.title.trim() || 'New chat';
+  const title = sessionTitleText(session.title, session.title_status);
   const tooltip = active ? ACTIVE_RUN_TOOLTIP : null;
 
   return (
@@ -102,7 +104,11 @@ function SessionSidebarItem({
           aria-label={title}
           className="h-9 rounded-lg px-3 pr-10 text-[14px] font-normal text-[#ececec] hover:bg-[#242424] hover:text-white data-active:bg-[#2c2c2c] data-active:text-white"
         >
-          <span className="min-w-0 flex-1 truncate text-left">{title}</span>
+          <SessionTitleText
+            title={session.title}
+            status={session.title_status}
+            className="min-w-0 flex-1 text-left"
+          />
         </SidebarMenuButton>
       </SidebarTooltip>
 

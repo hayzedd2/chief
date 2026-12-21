@@ -13,6 +13,7 @@ import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/componen
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import { useChat } from '@/hooks/useChat';
+import type { TitleStatus } from '@/lib/chat';
 import { groupEvents } from '@/lib/grouping';
 import { loadRecentProjects, rememberRecentProject } from '@/lib/project';
 import {
@@ -36,6 +37,7 @@ export default function App() {
     ? chat.sessions.find((session) => session.id === chat.currentSessionId)
     : undefined;
   const sessionTitle = currentSummary?.title.trim() || deriveSessionTitle(items);
+  const sessionTitleStatus: TitleStatus = currentSummary?.title_status ?? 'done';
 
   const [defaultSidebarOpen] = useState(
     () => typeof window === 'undefined' || window.innerWidth >= 1024,
@@ -286,6 +288,7 @@ export default function App() {
                     <SessionHeader
                       projectName={chat.projectName}
                       title={sessionTitle}
+                      titleStatus={sessionTitleStatus}
                       tokens={chat.tokens}
                       contextSize={chat.contextSize}
                       connected={chat.connected}
