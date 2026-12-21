@@ -266,6 +266,9 @@ export default function App() {
                             items={items}
                             active={chat.active}
                             shellNotices={chat.shellNotices}
+                            shells={chat.shells}
+                            shellsLoaded={chat.shellsLoaded}
+                            onStopShell={chat.stopShell}
                             onDecision={chat.decide}
                           />
                         </div>

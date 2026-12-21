@@ -71,6 +71,9 @@ function parseShells(data: unknown): ShellInfo[] {
     ) {
       return [];
     }
+    const output = typeof entry.output === 'string' ? entry.output : '';
+    const detached = Boolean(entry.detached ?? entry.background);
+    const stopReason = entry.stopReason;
     return [
       {
         id: entry.id,
@@ -80,8 +83,23 @@ function parseShells(data: unknown): ShellInfo[] {
         endedAt: typeof entry.endedAt === 'string' ? entry.endedAt : null,
         status,
         exitCode: typeof entry.exitCode === 'number' ? entry.exitCode : null,
-        background: Boolean(entry.background),
-        output: typeof entry.output === 'string' ? entry.output : '',
+        exitSignal:
+          typeof entry.exitSignal === 'string' ? entry.exitSignal : null,
+        background: Boolean(entry.background || detached),
+        detached,
+        ...(typeof entry.sessionId === 'string' ? { sessionId: entry.sessionId } : {}),
+        ...(typeof entry.callId === 'string' ? { callId: entry.callId } : {}),
+        ...(stopReason === 'manual' ||
+        stopReason === 'timeout' ||
+        stopReason === 'abort' ||
+        stopReason === 'shutdown'
+          ? { stopReason }
+          : {}),
+        output,
+        totalChars:
+          typeof entry.totalChars === 'number' ? entry.totalChars : output.length,
+        droppedChars:
+          typeof entry.droppedChars === 'number' ? entry.droppedChars : 0,
       },
     ];
   });
@@ -115,6 +133,7 @@ export function useChat(): ChatController {
     initialSessionRef.current,
   );
   const [shells, setShells] = useState<ShellInfo[]>([]);
+  const [shellsLoaded, setShellsLoaded] = useState(false);
   const [shellNotices, setShellNotices] = useState<ShellNotice[]>([]);
   const hasRunningShell = shells.some((shell) => shell.status === 'running');
 
@@ -151,10 +170,11 @@ export function useChat(): ChatController {
         shellsRef.current = [];
         setShells([]);
       }
+      setShellsLoaded(false);
       return;
     }
     try {
-      const response = await fetch(`/shells?sessionId=${encodeURIComponent(sessionId)}`);
+      const response = await fetch(`/sessions/${encodeURIComponent(sessionId)}/shells`);
       if (!response.ok) return;
       if (currentSessionIdRef.current !== sessionId) return;
       const list = parseShells((await response.json()) as unknown);
@@ -169,7 +189,7 @@ export function useChat(): ChatController {
           !seenEndedShellsRef.current.has(shell.id)
         ) {
           seenEndedShellsRef.current.add(shell.id);
-          if (before.background || shell.status === 'stopped') {
+          if (before.detached || before.background || shell.status === 'stopped') {
             notices.push({
               id: shell.id,
               command: shell.command,
@@ -181,6 +201,7 @@ export function useChat(): ChatController {
       }
       shellsRef.current = list;
       setShells(list);
+      setShellsLoaded(true);
       if (notices.length > 0) {
         setShellNotices((prev) => [...prev, ...notices]);
       }
@@ -207,6 +228,10 @@ export function useChat(): ChatController {
     setEvents([]);
     setTokens(0);
     setServerError(null);
+    shellsRef.current = [];
+    setShells([]);
+    setShellsLoaded(false);
+    setShellNotices([]);
     if (historyMode === 'push') {
       updateHistory('/', false);
     } else if (historyMode === 'replace') {
@@ -365,6 +390,7 @@ export function useChat(): ChatController {
   useEffect(() => {
     shellsRef.current = [];
     setShells([]);
+    setShellsLoaded(false);
     setShellNotices([]);
     if (currentSessionId) void refreshShells();
   }, [currentSessionId, refreshShells]);
@@ -372,12 +398,12 @@ export function useChat(): ChatController {
   useEffect(() => {
     if (!connected || !currentSessionId) return;
     void refreshShells();
-    if (!active && !hasRunningShell) return;
+    if (!hasRunningShell) return;
     const interval = window.setInterval(() => {
       void refreshShells();
-    }, 750);
+    }, 2000);
     return () => window.clearInterval(interval);
-  }, [active, connected, currentSessionId, hasRunningShell, refreshShells]);
+  }, [connected, currentSessionId, hasRunningShell, refreshShells]);
 
   const send = useCallback(
     async (text: string, attachments: string[] = []): Promise<boolean> => {
@@ -452,6 +478,8 @@ export function useChat(): ChatController {
         let sawInterrupted = false;
         let sawFileChange = false;
 
+        const toolNames = new Map<string, string>();
+        const shellToolNames = new Set(['shell', 'shell_output', 'shell_stop']);
         const processLine = (chunk: string) => {
           const lines = chunk.split('\n');
           for (const rawLine of lines) {
@@ -477,6 +505,19 @@ export function useChat(): ChatController {
 
             if (event.type === 'interrupted') {
               sawInterrupted = true;
+            }
+
+            if (event.type === 'tool_start') {
+              toolNames.set(event.id, event.name);
+              if (shellToolNames.has(event.name)) {
+                void refreshShells();
+              }
+            }
+            if (event.type === 'tool_result') {
+              const toolName = toolNames.get(event.id);
+              if (toolName && shellToolNames.has(toolName)) {
+                void refreshShells();
+              }
             }
 
             if (
@@ -549,9 +590,10 @@ export function useChat(): ChatController {
         activeRef.current = false;
         setActive(false);
         void refreshSessions();
+        void refreshShells();
       }
     },
-    [model, refreshFiles, refreshSessions, think],
+    [model, refreshFiles, refreshSessions, refreshShells, think],
   );
 
   const stop = useCallback(async () => {
@@ -680,9 +722,13 @@ export function useChat(): ChatController {
 
   const stopShell = useCallback(
     async (id: string): Promise<void> => {
+      const sessionId = currentSessionIdRef.current;
+      if (!sessionId) return;
       try {
         const response = await fetch(`/shells/${encodeURIComponent(id)}/stop`, {
           method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId }),
         });
         if (!response.ok && response.status !== 404) {
           throw new Error(await readErrorMessage(response, 'Could not stop shell'));
@@ -722,6 +768,7 @@ export function useChat(): ChatController {
     serverError,
     connected,
     shells,
+    shellsLoaded,
     shellNotices,
     setModel,
     setThink,

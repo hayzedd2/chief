@@ -379,8 +379,18 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
         return;
       }
 
-      if (method === 'GET' && pathname === '/shells') {
-        const sessionId = url.searchParams.get('sessionId') || undefined;
+      const sessionShellsMatch = pathname.match(/^\/sessions\/([^/]+)\/shells$/);
+      if (method === 'GET' && sessionShellsMatch) {
+        const sessionId = decodeSegment(sessionShellsMatch[1]!);
+        if (!sessionId) {
+          sendJson(res, 400, { error: 'Invalid session id.' });
+          return;
+        }
+        const session = db.getSession(sessionId);
+        if (!session) {
+          sendJson(res, 404, { error: 'Session not found.' });
+          return;
+        }
         sendJson(res, 200, { shells: shells.list(sessionId) });
         return;
       }
@@ -392,7 +402,20 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
           sendJson(res, 400, { error: 'Invalid shell id.' });
           return;
         }
-        const shell = shells.get(shellId);
+        const body = (await readJsonBody(req)) as Record<string, unknown>;
+        const bodySessionId =
+          typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
+        const sessionId =
+          bodySessionId || (url.searchParams.get('sessionId') ?? '').trim();
+        if (!sessionId) {
+          sendJson(res, 400, { error: 'Missing sessionId.' });
+          return;
+        }
+        if (!db.getSession(sessionId)) {
+          sendJson(res, 404, { error: 'Session not found.' });
+          return;
+        }
+        const shell = shells.getForSession(shellId, sessionId);
         if (!shell) {
           sendJson(res, 404, { error: 'Shell not found.' });
           return;

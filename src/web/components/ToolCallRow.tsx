@@ -10,7 +10,7 @@ import { ToolCallDetails } from '@/components/ToolCallDetails';
 import { PermissionCard } from '@/components/PermissionCard';
 import { summarizeToolCall } from '@/components/toolRenderers';
 import { toolDisplayName } from '@/lib/grouping';
-import type { PermissionDecider, ToolCall, ToolStatus } from '@/lib/types';
+import type { PermissionDecider, ShellInfo, ToolCall, ToolStatus } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
 function StatusIcon({ status }: { status: ToolStatus }) {
@@ -52,9 +52,15 @@ function StatusIcon({ status }: { status: ToolStatus }) {
 export function ToolCallRow({
   call,
   onDecision,
+  shells,
+  shellsLoaded,
+  onStopShell,
 }: {
   call: ToolCall;
   onDecision: PermissionDecider;
+  shells?: readonly ShellInfo[];
+  shellsLoaded?: boolean;
+  onStopShell?: (id: string) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
   const displayName = toolDisplayName(call.name);
@@ -153,7 +159,12 @@ export function ToolCallRow({
           {pending ? (
             <PermissionCard call={call} onDecision={onDecision} />
           ) : (
-            <ToolCallDetails call={call} />
+            <ToolCallDetails
+              call={call}
+              shells={shells}
+              shellsLoaded={shellsLoaded}
+              onStopShell={onStopShell}
+            />
           )}
         </div>
       </CollapsibleContent>

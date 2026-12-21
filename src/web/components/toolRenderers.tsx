@@ -2,9 +2,10 @@ import { File, FilePlus2, Folder, Link2, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { CodeBlock } from '@/components/CodeBlock';
 import { DiffBlock } from '@/components/DiffBlock';
+import { ShellResult } from '@/components/ShellResult';
 import { buildUnifiedDiff, countDiffRows } from '@/lib/diff';
 import { inferLanguageFromPath } from '@/lib/language';
-import type { ToolCall } from '@/lib/types';
+import type { ShellInfo, ToolCall } from '@/lib/types';
 
 export function formatJson(value: unknown): string {
   try {
@@ -41,6 +42,8 @@ export function summarizeToolCall(call: ToolCall): string {
   if (command !== undefined) return command.replace(/\s+/g, ' ').trim();
   const path = stringArg(call.args, 'path');
   if (path && path.trim() !== '') return path;
+  const id = stringArg(call.args, 'id');
+  if (id && id.trim() !== '') return id;
   if (call.args === undefined) return '';
   return compactJson(call.args);
 }
@@ -170,6 +173,9 @@ function GenericResult({ call }: ToolRendererProps) {
 
 export interface ToolRendererProps {
   call: ToolCall;
+  shells?: readonly ShellInfo[];
+  shellsLoaded?: boolean;
+  onStopShell?: (id: string) => Promise<void>;
 }
 
 export interface ToolRenderer {
@@ -227,6 +233,15 @@ export const toolRenderers: Record<string, ToolRenderer> = {
   },
   delete_path: {
     Result: DeletePathResult,
+  },
+  shell: {
+    Result: ShellResult,
+  },
+  shell_output: {
+    Result: ShellResult,
+  },
+  shell_stop: {
+    Result: ShellResult,
   },
 };
 

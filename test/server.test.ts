@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -900,7 +900,7 @@ describe('session API', () => {
       text: 'The dev server is running at http://localhost:4321.',
     });
 
-    const listResponse = await fetch(`${baseUrl}/shells?sessionId=${session.id}`);
+    const listResponse = await fetch(`${baseUrl}/sessions/${session.id}/shells`);
     expect(listResponse.status).toBe(200);
     const listed = await json<{ shells: Array<Record<string, any>> }>(listResponse);
     expect(listed.shells).toHaveLength(1);
@@ -909,16 +909,36 @@ describe('session API', () => {
       command,
       status: 'running',
       background: true,
+      detached: true,
       sessionId: session.id,
     });
     expect(shell.output).toContain('http://localhost:4321');
+    expect(shell.totalChars).toBeGreaterThan(0);
+    expect(shell.droppedChars).toBe(0);
 
+    const otherSession = await createSession(baseUrl);
     expect(
-      await json(await fetch(`${baseUrl}/shells?sessionId=someone-else`)),
+      await json(await fetch(`${baseUrl}/sessions/${otherSession.id}/shells`)),
     ).toEqual({ shells: [] });
+    expect((await fetch(`${baseUrl}/sessions/missing-session/shells`)).status).toBe(404);
+
+    const unscopedStop = await fetch(`${baseUrl}/shells/${shell.id}/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    expect(unscopedStop.status).toBe(400);
+    const foreignStop = await fetch(`${baseUrl}/shells/${shell.id}/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: otherSession.id }),
+    });
+    expect(foreignStop.status).toBe(404);
 
     const stopResponse = await fetch(`${baseUrl}/shells/${shell.id}/stop`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: session.id }),
     });
     expect(stopResponse.status).toBe(200);
     expect(await stopResponse.json()).toEqual({ ok: true, stopped: true });
@@ -926,7 +946,7 @@ describe('session API', () => {
     let stopped: Record<string, any> | undefined;
     for (let attempt = 0; attempt < 40; attempt += 1) {
       const current = await json<{ shells: Array<Record<string, any>> }>(
-        await fetch(`${baseUrl}/shells?sessionId=${session.id}`),
+        await fetch(`${baseUrl}/sessions/${session.id}/shells`),
       );
       stopped = current.shells.find((entry) => entry.id === shell.id);
       if (stopped?.status === 'stopped') break;
@@ -936,11 +956,69 @@ describe('session API', () => {
       id: shell.id,
       status: 'stopped',
       background: true,
+      detached: true,
       stopReason: 'manual',
     });
 
-    const missing = await fetch(`${baseUrl}/shells/sh_missing/stop`, { method: 'POST' });
+    const missing = await fetch(`${baseUrl}/shells/sh_missing/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: session.id }),
+    });
     expect(missing.status).toBe(404);
+  });
+
+  it('stops a session’s running shells when the session is deleted', async () => {
+    const marker = path.join(workspace, 'stopped.txt');
+    const script = `const fs = require('node:fs'); process.on('SIGTERM', () => { fs.writeFileSync(${JSON.stringify(marker)}, 'stopped'); process.exit(0); }); console.log('running'); setInterval(() => {}, 1000);`;
+    const command = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script)}`;
+    const { baseUrl } = await startServer([
+      { tool_calls: [{ name: 'shell', arguments: { command } }] },
+      { content: 'Started.' },
+    ]);
+    const session = await createSession(baseUrl);
+    await postChat(baseUrl, session.id, 'Start it', async (event) => {
+      if (event.type !== 'permission_request') return;
+      await fetch(`${baseUrl}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: event.id, decision: 'allow_once' }),
+      });
+    });
+    const listed = await json<{ shells: Array<Record<string, any>> }>(
+      await fetch(`${baseUrl}/sessions/${session.id}/shells`),
+    );
+    const shell = listed.shells[0]!;
+    expect(shell.status).toBe('running');
+    const pid = shell.pid as number;
+
+    const deleted = await fetch(`${baseUrl}/sessions/${session.id}`, { method: 'DELETE' });
+    expect(deleted.status).toBe(200);
+    expect((await fetch(`${baseUrl}/sessions/${session.id}/shells`)).status).toBe(404);
+
+    let exists = false;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      try {
+        exists = (await readFile(marker, 'utf8')) === 'stopped';
+      } catch {
+        exists = false;
+      }
+      if (exists) break;
+      await sleep(25);
+    }
+    expect(exists).toBe(true);
+    let alive = true;
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      try {
+        process.kill(pid, 0);
+        alive = true;
+      } catch {
+        alive = false;
+      }
+      if (!alive) break;
+      await sleep(25);
+    }
+    expect(alive).toBe(false);
   });
 
   it('validates requests and rejects unknown sessions', async () => {

@@ -46,6 +46,7 @@ export interface ChatController {
   serverError: string | null;
   connected: boolean;
   shells: ShellInfo[];
+  shellsLoaded: boolean;
   shellNotices: ShellNotice[];
   setModel(model: string): void;
   setThink(think: boolean): void;

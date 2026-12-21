@@ -35,6 +35,7 @@ export interface ToolCall {
 }
 
 export type ShellStatus = 'running' | 'finished' | 'failed' | 'stopped';
+export type ShellStopReason = 'manual' | 'timeout' | 'abort' | 'shutdown';
 
 export interface ShellInfo {
   id: string;
@@ -44,8 +45,15 @@ export interface ShellInfo {
   endedAt: string | null;
   status: ShellStatus;
   exitCode: number | null;
+  exitSignal?: string | null;
   background: boolean;
+  detached: boolean;
+  sessionId?: string;
+  callId?: string;
+  stopReason?: ShellStopReason;
   output: string;
+  totalChars: number;
+  droppedChars: number;
 }
 
 export interface ShellNotice {

@@ -5,14 +5,20 @@ import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { ToolCallRow } from '@/components/ToolCallRow';
 import { groupLabel, hasPendingPermission, isGroupRunning } from '@/lib/grouping';
-import type { PermissionDecider, ToolGroupDisplayItem } from '@/lib/types';
+import type { PermissionDecider, ShellInfo, ToolGroupDisplayItem } from '@/lib/types';
 
 export function ToolGroup({
   group,
   onDecision,
+  shells,
+  shellsLoaded,
+  onStopShell,
 }: {
   group: ToolGroupDisplayItem;
   onDecision: PermissionDecider;
+  shells?: readonly ShellInfo[];
+  shellsLoaded?: boolean;
+  onStopShell?: (id: string) => Promise<void>;
 }) {
   const [open, setOpen] = useState(false);
 
@@ -85,7 +91,14 @@ export function ToolGroup({
           <div className="mt-1.5 ml-1.5 border-l border-[#2e2e2e] pl-3">
             <div className="flex flex-col gap-0.5">
               {otherCalls.map((call) => (
-                <ToolCallRow key={call.id} call={call} onDecision={onDecision} />
+                <ToolCallRow
+                  key={call.id}
+                  call={call}
+                  onDecision={onDecision}
+                  shells={shells}
+                  shellsLoaded={shellsLoaded}
+                  onStopShell={onStopShell}
+                />
               ))}
             </div>
           </div>

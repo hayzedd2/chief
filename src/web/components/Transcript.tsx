@@ -8,6 +8,7 @@ import {
   shellNoticeLabel,
   type DisplayItem,
   type PermissionDecider,
+  type ShellInfo,
   type ShellNotice,
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
@@ -18,6 +19,9 @@ interface TranscriptProps {
   items: DisplayItem[];
   active: boolean;
   shellNotices: ShellNotice[];
+  shells: readonly ShellInfo[];
+  shellsLoaded: boolean;
+  onStopShell: (id: string) => Promise<void>;
   onDecision: PermissionDecider;
 }
 
@@ -25,7 +29,15 @@ function itemSpacing(type: DisplayItem['type']): string {
   return type === 'user' || type === 'divider' ? 'mt-9' : 'mt-5';
 }
 
-export function Transcript({ items, active, shellNotices, onDecision }: TranscriptProps) {
+export function Transcript({
+  items,
+  active,
+  shellNotices,
+  shells,
+  shellsLoaded,
+  onStopShell,
+  onDecision,
+}: TranscriptProps) {
   return (
     <div className="flex flex-col">
       {items.map((item, index) => {
@@ -51,7 +63,13 @@ export function Transcript({ items, active, shellNotices, onDecision }: Transcri
           case 'toolGroup':
             return (
               <div key={item.id} className={wrapperClass}>
-                <ToolGroup group={item} onDecision={onDecision} />
+                <ToolGroup
+                  group={item}
+                  onDecision={onDecision}
+                  shells={shells}
+                  shellsLoaded={shellsLoaded}
+                  onStopShell={onStopShell}
+                />
               </div>
             );
           case 'error':
