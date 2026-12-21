@@ -31,7 +31,7 @@ describe('ChiefDatabase migrations', () => {
   it('creates the schema with WAL, foreign keys, and a recorded user_version', () => {
     const db = new ChiefDatabase(dbPath);
     try {
-      expect(db.getSchemaVersion()).toBe(2);
+      expect(db.getSchemaVersion()).toBe(3);
       expect(db.connection.pragma('journal_mode', { simple: true })).toBe('wal');
       expect(db.connection.pragma('foreign_keys', { simple: true })).toBe(1);
 
@@ -41,6 +41,7 @@ describe('ChiefDatabase migrations', () => {
       expect(tables.map((table) => table.name)).toEqual([
         'events',
         'messages',
+        'model_calls',
         'sessions',
         'settings',
       ]);
@@ -57,7 +58,7 @@ describe('ChiefDatabase migrations', () => {
 
     const second = new ChiefDatabase(dbPath);
     try {
-      expect(second.getSchemaVersion()).toBe(2);
+      expect(second.getSchemaVersion()).toBe(3);
       expect(second.getSession(session.id)).toMatchObject({
         id: session.id,
         title: 'Saved',
@@ -90,7 +91,7 @@ describe('ChiefDatabase migrations', () => {
 
     const db = openDatabase(dbPath);
     try {
-      expect(db.getSchemaVersion()).toBe(2);
+      expect(db.getSchemaVersion()).toBe(3);
       expect(db.getSession('legacy-session')).toMatchObject({
         id: 'legacy-session',
         title: 'Old chat',
@@ -98,6 +99,41 @@ describe('ChiefDatabase migrations', () => {
       });
       db.setSetting('activeProject', '/tmp/project');
       expect(db.getSetting('activeProject')).toBe('/tmp/project');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('migrates version 2 databases with completed titles and model call tracking', async () => {
+    await mkdir(path.dirname(dbPath), { recursive: true });
+    const legacy = new Database(dbPath);
+    legacy.exec(`
+      CREATE TABLE sessions (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        project_root TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      INSERT INTO sessions (id, title, created_at, updated_at, project_root)
+      VALUES ('legacy', 'Old chat', '2026-12-20T00:00:00.000Z', '2026-12-20T00:00:00.000Z', '/tmp/p');
+    `);
+    legacy.pragma('user_version = 2');
+    legacy.close();
+
+    const db = openDatabase(dbPath);
+    try {
+      expect(db.getSchemaVersion()).toBe(3);
+      expect(db.getSession('legacy')).toMatchObject({
+        title: 'Old chat',
+        title_status: 'done',
+        title_source: 'fallback',
+      });
+      const modelCalls = db.connection
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'model_calls'")
+        .get() as { name: string } | undefined;
+      expect(modelCalls?.name).toBe('model_calls');
     } finally {
       db.close();
     }
@@ -158,8 +194,139 @@ describe('ChiefDatabase sessions, events, and messages', () => {
       expect(updated).toEqual({
         id: first.id,
         title: 'First',
+        title_status: 'done',
         updated_at: db.getSession(first.id)!.updated_at,
       });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('starts new sessions pending with a placeholder title', () => {
+    const db = new ChiefDatabase(':memory:', { now: timestampClock() });
+    try {
+      const first = db.createSession();
+      const titled = db.createSession('Saved title');
+      const second = db.createSession('   ');
+
+      expect(first).toMatchObject({
+        title: 'New chat',
+        title_status: 'pending',
+        title_source: 'placeholder',
+      });
+      expect(titled).toMatchObject({
+        title: 'Saved title',
+        title_status: 'done',
+        title_source: 'fallback',
+      });
+      expect(second).toMatchObject({
+        title: 'New chat',
+        title_status: 'pending',
+        title_source: 'placeholder',
+      });
+      expect(db.listSessions().find((session) => session.id === first.id)).toMatchObject({
+        title: 'New chat',
+        title_status: 'pending',
+      });
+      expect(db.pendingTitles()).toEqual([first.id, second.id]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('finishes titles with compare-and-set without bumping updated_at', () => {
+    const db = new ChiefDatabase(':memory:', { now: timestampClock() });
+    try {
+      const session = db.createSession();
+      db.appendStep(session.id, {
+        events: [{ type: 'user_message', text: 'first' }],
+        messages: [
+          { role: 'user', content: 'first' },
+          { role: 'assistant', content: 'reply' },
+        ],
+      });
+      const before = db.getSession(session.id)!;
+      const listBefore = db.listSessions();
+
+      expect(db.finishTitle(session.id, 'Generated title', 'generated')).toBe(true);
+      const after = db.getSession(session.id)!;
+      expect(after).toMatchObject({
+        title: 'Generated title',
+        title_status: 'done',
+        title_source: 'generated',
+        updated_at: before.updated_at,
+      });
+      expect(db.listSessions()).toEqual(
+        listBefore.map((item) =>
+          item.id === session.id
+            ? { ...item, title: 'Generated title', title_status: 'done' }
+            : item,
+        ),
+      );
+
+      expect(db.finishTitle(session.id, 'Overwrite attempt', 'fallback')).toBe(false);
+      expect(db.getSession(session.id)!.title).toBe('Generated title');
+      expect(db.finishTitle('missing', 'Nope', 'fallback')).toBe(false);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('reads title input from the first user message and final assistant reply', () => {
+    const db = new ChiefDatabase(':memory:', { now: timestampClock() });
+    try {
+      const session = db.createSession();
+      expect(db.titleInput(session.id)).toBeUndefined();
+
+      db.appendStep(session.id, {
+        messages: [
+          { role: 'user', content: 'first message' },
+          {
+            role: 'assistant',
+            content: '',
+            tool_calls: [
+              { function: { name: 'list_dir', arguments: { path: '.' } } },
+            ],
+          },
+          { role: 'tool', tool_name: 'list_dir', content: '[]' },
+          { role: 'assistant', content: 'older reply' },
+          { role: 'user', content: 'follow up' },
+          { role: 'assistant', content: 'final reply' },
+          { role: 'assistant', content: '' },
+        ],
+      });
+
+      expect(db.titleInput(session.id)).toEqual({
+        first: 'first message',
+        reply: 'final reply',
+        attempts: 0,
+      });
+      db.recordTitleAttempt(session.id);
+      db.recordTitleAttempt(session.id);
+      expect(db.titleInput(session.id)?.attempts).toBe(2);
+
+      db.finishTitle(session.id, 'Done', 'fallback');
+      expect(db.titleInput(session.id)).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('records run and title model calls separately', () => {
+    const db = new ChiefDatabase(':memory:', { now: timestampClock() });
+    try {
+      db.recordModelCall('session-1', 'run', 123, 'finished');
+      db.recordModelCall('session-1', 'title', 45, 'generated');
+
+      const rows = db.connection
+        .prepare(
+          'SELECT session_id, kind, duration_ms, outcome FROM model_calls ORDER BY created_at, id',
+        )
+        .all();
+      expect(rows).toEqual([
+        { session_id: 'session-1', kind: 'run', duration_ms: 123, outcome: 'finished' },
+        { session_id: 'session-1', kind: 'title', duration_ms: 45, outcome: 'generated' },
+      ]);
     } finally {
       db.close();
     }

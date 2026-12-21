@@ -13,12 +13,24 @@ export interface SessionRecord {
   created_at: string;
   updated_at: string;
   project_root: string;
+  title_status: 'pending' | 'done';
+  title_source: 'placeholder' | 'generated' | 'fallback';
 }
 
 export interface SessionSummary {
   id: string;
   title: string;
   updated_at: string;
+  title_status: 'pending' | 'done';
+}
+
+export interface ModelCallRow {
+  id: string;
+  session_id: string | null;
+  kind: 'run' | 'title';
+  created_at: string;
+  duration_ms: number | null;
+  outcome: string | null;
 }
 
 export interface EventRow {
@@ -117,6 +129,22 @@ const MIGRATIONS: Migration[] = [
       legacyRoot,
     );
   },
+  (db) => {
+    db.exec(`
+      ALTER TABLE sessions ADD COLUMN title_status TEXT NOT NULL DEFAULT 'done';
+      ALTER TABLE sessions ADD COLUMN title_source TEXT NOT NULL DEFAULT 'fallback';
+      ALTER TABLE sessions ADD COLUMN title_attempts INTEGER NOT NULL DEFAULT 0;
+      CREATE TABLE model_calls (
+        id TEXT PRIMARY KEY,
+        session_id TEXT,
+        kind TEXT NOT NULL DEFAULT 'run',
+        created_at TEXT NOT NULL,
+        duration_ms INTEGER,
+        outcome TEXT
+      );
+      CREATE INDEX idx_model_calls_session_created ON model_calls(session_id, created_at);
+    `);
+  },
 ];
 
 /** Resolve the SQLite path from an explicit path, CHIEF_DB_PATH, or the default. */
@@ -208,18 +236,32 @@ export class ChiefDatabase {
   createSession(title = '', projectRoot = ''): SessionRecord {
     const id = randomUUID();
     const timestamp = this.now();
+    const hasTitle = title.trim().length > 0;
+    const storedTitle = hasTitle ? title : 'New chat';
+    const titleStatus = hasTitle ? 'done' : 'pending';
+    const titleSource = hasTitle ? 'fallback' : 'placeholder';
     this.connection
       .prepare(
-        'INSERT INTO sessions (id, title, created_at, updated_at, project_root) VALUES (?, ?, ?, ?, ?)',
+        `INSERT INTO sessions
+         (id, title, created_at, updated_at, project_root, title_status, title_source)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, title, timestamp, timestamp, projectRoot);
-    return { id, title, created_at: timestamp, updated_at: timestamp, project_root: projectRoot };
+      .run(id, storedTitle, timestamp, timestamp, projectRoot, titleStatus, titleSource);
+    return {
+      id,
+      title: storedTitle,
+      created_at: timestamp,
+      updated_at: timestamp,
+      project_root: projectRoot,
+      title_status: titleStatus,
+      title_source: titleSource,
+    };
   }
 
   getSession(id: string): SessionRecord | undefined {
     return this.connection
       .prepare(
-        'SELECT id, title, created_at, updated_at, project_root FROM sessions WHERE id = ?',
+        'SELECT id, title, created_at, updated_at, project_root, title_status, title_source FROM sessions WHERE id = ?',
       )
       .get(id) as SessionRecord | undefined;
   }
@@ -243,7 +285,7 @@ export class ChiefDatabase {
   listSessions(): SessionSummary[] {
     return this.connection
       .prepare(
-        `SELECT id, title, updated_at
+        `SELECT id, title, updated_at, title_status
          FROM sessions
          ORDER BY updated_at DESC, created_at DESC, id DESC`,
       )
@@ -255,6 +297,88 @@ export class ChiefDatabase {
       .prepare('UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?')
       .run(title, this.now(), id);
     return result.changes > 0;
+  }
+
+  finishTitle(id: string, title: string, source: 'generated' | 'fallback'): boolean {
+    const result = this.connection
+      .prepare(
+        `UPDATE sessions
+         SET title = ?, title_status = 'done', title_source = ?
+         WHERE id = ? AND title_status = 'pending'`,
+      )
+      .run(title, source, id);
+    return result.changes > 0;
+  }
+
+  pendingTitles(): string[] {
+    const rows = this.connection
+      .prepare(
+        `SELECT id FROM sessions
+         WHERE title_status = 'pending'
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .all() as Array<{ id: string }>;
+    return rows.map((row) => row.id);
+  }
+
+  titleInput(
+    id: string,
+  ): { first: string; reply: string; attempts: number } | undefined {
+    const session = this.connection
+      .prepare(
+        `SELECT title_attempts FROM sessions
+         WHERE id = ? AND title_status = 'pending'`,
+      )
+      .get(id) as { title_attempts: number } | undefined;
+    if (!session) return undefined;
+
+    const first = this.connection
+      .prepare(
+        `SELECT content FROM messages
+         WHERE session_id = ? AND role = 'user'
+         ORDER BY seq ASC LIMIT 1`,
+      )
+      .get(id) as { content: string } | undefined;
+    if (!first) return undefined;
+
+    const reply = this.connection
+      .prepare(
+        `SELECT content FROM messages
+         WHERE session_id = ? AND role = 'assistant'
+           AND (tool_calls IS NULL OR tool_calls = '[]')
+           AND content != ''
+         ORDER BY seq DESC LIMIT 1`,
+      )
+      .get(id) as { content: string } | undefined;
+
+    return {
+      first: first.content,
+      reply: reply?.content ?? '',
+      attempts: session.title_attempts,
+    };
+  }
+
+  recordTitleAttempt(id: string): void {
+    this.connection
+      .prepare(
+        `UPDATE sessions SET title_attempts = title_attempts + 1
+         WHERE id = ? AND title_status = 'pending'`,
+      )
+      .run(id);
+  }
+
+  recordModelCall(
+    sessionId: string,
+    kind: 'run' | 'title',
+    durationMs: number,
+    outcome: string,
+  ): void {
+    this.connection
+      .prepare(
+        `INSERT INTO model_calls (id, session_id, kind, created_at, duration_ms, outcome)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(randomUUID(), sessionId, kind, this.now(), durationMs, outcome);
   }
 
   deleteSession(id: string): boolean {
