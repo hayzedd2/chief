@@ -19,6 +19,8 @@ import {
 import { repairAllSessions, repairInterruptedSession } from './sessions.js';
 import { ShellManager } from './shells.js';
 import { createToolRegistry } from './tools.js';
+import { TitleQueue } from './titleQueue.js';
+import { fallbackTitle, type TitleChat } from './titles.js';
 
 const DEFAULT_PORT = 8787;
 const MAX_BODY_BYTES = 1_048_576;
@@ -37,6 +39,8 @@ export interface ChiefServerOptions {
   dbPath?: string;
   db?: ChiefDatabase;
   client?: ChatClient;
+  /** Inject the signal-aware title model call for tests. */
+  titleChat?: TitleChat;
   model?: string;
   think?: boolean;
   /** Inject a folder picker for tests; defaults to the native macOS chooser. */
@@ -203,6 +207,26 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
     controller: AbortController;
     permissions: PermissionManager;
   } | null = null;
+  const titleMode = process.env.CHIEF_TITLES === 'first-message' ? 'first-message' : 'llm';
+  const titleChat: TitleChat =
+    options?.titleChat ??
+    (options?.client
+      ? (request) => options.client!.chat(request)
+      : (request, signal) => {
+          const titleOllama = new Ollama({
+            fetch: (input, init) => fetch(input, { ...init, signal }),
+          });
+          return titleOllama.chat(request);
+        });
+  const titleQueue = new TitleQueue({
+    db,
+    chat: titleChat,
+    mode: titleMode,
+    model: () => process.env.CHIEF_TITLE_MODEL?.trim() || currentModel,
+    timeoutMs: Math.max(1, Number(process.env.CHIEF_TITLE_TIMEOUT_MS) || 20_000),
+    isRunActive: () => activeRun !== null,
+  });
+  titleQueue.resume();
 
   // "Always allow" is session-scoped and only lives in memory. Reopening a
   // session via GET /sessions/:id clears it so the next run prompts again.
@@ -454,6 +478,11 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
           sendJson(res, 400, { error: 'Prompt must be a non-empty string.' });
           return;
         }
+        // Recheck after reading the body, which can yield to another request.
+        if (activeRun) {
+          sendJson(res, 409, { error: 'A run is already in progress.' });
+          return;
+        }
 
         if (typeof body.model === 'string' && body.model.trim()) {
           currentModel = body.model.trim();
@@ -472,35 +501,52 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
         const controller = new AbortController();
         const permissions = getSessionPermissions(sessionId);
         const runAgent = new Agent({ projectRoot: sessionProjectRoot, client, permissions, shells });
+        const releaseRun = () => {
+          if (activeRun?.controller === controller) {
+            activeRun = null;
+            titleQueue.resume();
+          }
+        };
+        activeRun = { sessionId, controller, permissions };
+        titleQueue.pause();
 
         let agentPrompt = rawPrompt;
         if (attachments.length > 0) {
-          const blocks: string[] = [];
-          for (const relPath of attachments.slice(0, 10)) {
-            const result = await runAgent.tools.execute('read_file', { path: relPath });
-            if (result.ok) {
-              blocks.push(`<file path="${relPath}">\n${result.output}\n</file>`);
+          try {
+            const blocks: string[] = [];
+            for (const relPath of attachments.slice(0, 10)) {
+              const result = await runAgent.tools.execute('read_file', { path: relPath });
+              if (result.ok) {
+                blocks.push(`<file path="${relPath}">\n${result.output}\n</file>`);
+              }
             }
-          }
-          if (blocks.length > 0) {
-            agentPrompt = `${rawPrompt}\n\nAttached project context:\n${blocks.join('\n\n')}`;
+            if (blocks.length > 0) {
+              agentPrompt = `${rawPrompt}\n\nAttached project context:\n${blocks.join('\n\n')}`;
+            }
+          } catch (error) {
+            releaseRun();
+            throw error;
           }
         }
 
-        if (session.title.trim() === '') {
-          db.updateSessionTitle(sessionId, deriveSessionTitle(rawPrompt));
+        if (titleMode === 'first-message') {
+          db.finishTitle(sessionId, fallbackTitle(rawPrompt), 'fallback');
         }
 
-        res.writeHead(200, {
-          'Content-Type': 'text/event-stream; charset=utf-8',
-          'Cache-Control': 'no-cache, no-transform',
-          Connection: 'keep-alive',
-          'X-Accel-Buffering': 'no',
-        });
-        res.socket?.setNoDelay(true);
-        res.flushHeaders?.();
+        try {
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-transform',
+            Connection: 'keep-alive',
+            'X-Accel-Buffering': 'no',
+          });
+          res.socket?.setNoDelay(true);
+          res.flushHeaders?.();
+        } catch (error) {
+          releaseRun();
+          throw error;
+        }
 
-        activeRun = { sessionId, controller, permissions };
         totalTokens = 0;
 
         const onClose = () => {
@@ -541,9 +587,7 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
           }
         } finally {
           res.off('close', onClose);
-          if (activeRun?.controller === controller) {
-            activeRun = null;
-          }
+          releaseRun();
           if (!res.writableEnded) {
             res.end();
           }
@@ -583,6 +627,7 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
             sendJson(res, 409, { error: 'Cannot delete a session while a run is active.' });
             return;
           }
+          titleQueue.cancel(sessionId);
           const deleted = db.deleteSession(sessionId);
           sessionPermissions.delete(sessionId);
           if (!deleted) {
@@ -613,6 +658,8 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
   }) as ChiefServer;
 
   server.disposeShells = () => shells.dispose();
+
+  server.on('close', () => titleQueue.close());
 
   if (ownsDatabase) {
     server.on('close', () => {

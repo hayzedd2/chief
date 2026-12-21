@@ -7,6 +7,7 @@ import {
 } from './events.js';
 
 export interface SessionDatabase {
+  recordModelCall?(sessionId: string, kind: 'run' | 'title', durationMs: number, outcome: string): void;
   listEvents(sessionId: string): UiEvent[];
   listMessages(sessionId: string): Message[];
   appendStep(sessionId: string, entries: StepEntries): StepResult;

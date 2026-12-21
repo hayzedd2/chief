@@ -8,6 +8,11 @@ import { openDatabase } from '../src/db.js';
 import { INTERRUPTED_TOOL_OUTPUT, type UiEvent } from '../src/events.js';
 import type { NativeFolderPickResult } from '../src/project.js';
 import { createChiefServer, deriveSessionTitle } from '../src/server.js';
+import {
+  fallbackTitle,
+  TITLE_SYSTEM,
+  type TitleChat,
+} from '../src/titles.js';
 
 interface ScriptToolCall {
   name: string;
@@ -141,6 +146,27 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function waitFor(
+  check: () => Promise<boolean> | boolean,
+  timeoutMs = 3_500,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await sleep(20);
+  }
+  throw new Error('Timed out waiting for condition');
+}
+
+function titleResponse(content: string): ChatResponse {
+  return {
+    model: 'title-model',
+    created_at: '2026-12-21T00:00:00.000Z',
+    message: { role: 'assistant', content },
+    done: true,
+  } as ChatResponse;
+}
+
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((res) => {
@@ -155,12 +181,14 @@ async function startServer(
   serverOptions: {
     useSavedProject?: boolean;
     pickFolder?: () => Promise<NativeFolderPickResult>;
+    titleChat?: TitleChat;
   } = {},
 ): Promise<TestServer> {
   const client = new ScriptedClient(script, options);
   const server = createChiefServer({
     ...(serverOptions.useSavedProject ? {} : { projectRoot: workspace }),
     ...(serverOptions.pickFolder ? { pickFolder: serverOptions.pickFolder } : {}),
+    ...(serverOptions.titleChat ? { titleChat: serverOptions.titleChat } : {}),
     uiDir: path.join(root, 'ui'),
     dbPath,
     client,
@@ -224,6 +252,8 @@ async function readSse(
 async function createSession(baseUrl: string): Promise<{
   id: string;
   title: string;
+  title_status: 'pending' | 'done';
+  title_source: 'placeholder' | 'generated' | 'fallback';
   created_at: string;
   updated_at: string;
 }> {
@@ -232,6 +262,8 @@ async function createSession(baseUrl: string): Promise<{
   return (await response.json()) as {
     id: string;
     title: string;
+    title_status: 'pending' | 'done';
+    title_source: 'placeholder' | 'generated' | 'fallback';
     created_at: string;
     updated_at: string;
   };
@@ -256,10 +288,11 @@ async function json<T = any>(response: Response): Promise<T> {
 }
 
 describe('session API', () => {
-  it('creates, lists, titles, loads, and deletes sessions with persisted events', async () => {
+  it('creates, lists, loads, and deletes pending sessions with persisted events', async () => {
     const { baseUrl, close } = await startServer([{ content: 'Hello there.' }]);
     const first = await createSession(baseUrl);
-    expect(first.title).toBe('');
+    expect(first.title).toBe('New chat');
+    expect(first.title_status).toBe('pending');
     expect(first.id).toMatch(/^[0-9a-f-]{36}$/);
 
     await sleep(5);
@@ -287,11 +320,10 @@ describe('session API', () => {
     expect(sessions.map((session) => session.id)).toEqual([first.id, second.id]);
     expect(sessions[0]).toEqual({
       id: first.id,
-      title: deriveSessionTitle('Please fix the bug in the parser and add tests for it'),
+      title: 'New chat',
+      title_status: 'pending',
       updated_at: expect.any(String),
     });
-    expect(sessions[0]!.title.length).toBeLessThanOrEqual(40);
-    expect(sessions[0]!.title.startsWith('Please fix the bug in the parser')).toBe(true);
     expect(sessions[0]).not.toHaveProperty('created_at');
 
     const detailResponse = await fetch(`${baseUrl}/sessions/${first.id}`);
@@ -300,6 +332,8 @@ describe('session API', () => {
     expect(detail).toMatchObject({
       id: first.id,
       title: sessions[0]!.title,
+      title_status: 'pending',
+      title_source: 'placeholder',
       created_at: first.created_at,
     });
     expect(detail.events).toEqual(events);
@@ -311,7 +345,12 @@ describe('session API', () => {
     expect((await fetch(`${baseUrl}/sessions/${first.id}`)).status).toBe(404);
     expect((await fetch(`${baseUrl}/sessions/${first.id}`, { method: 'DELETE' })).status).toBe(404);
     expect(await json(await fetch(`${baseUrl}/sessions`))).toEqual([
-      { id: second.id, title: '', updated_at: second.updated_at },
+      {
+        id: second.id,
+        title: 'New chat',
+        title_status: 'pending',
+        updated_at: second.updated_at,
+      },
     ]);
 
     await close();
@@ -462,7 +501,8 @@ describe('session API', () => {
     const detail = await json<Record<string, any>>(
       await fetch(`${second.baseUrl}/sessions/${session.id}`),
     );
-    expect(detail.title).toBe('List the files');
+    expect(detail.title).toBe('New chat');
+    expect(detail.title_status).toBe('pending');
     expect(detail.events.filter((event: UiEvent) => event.type === 'user_message')).toEqual([
       { type: 'user_message', text: 'List the files' },
       { type: 'user_message', text: 'What files are there?' },
@@ -1019,6 +1059,236 @@ describe('session API', () => {
       await sleep(25);
     }
     expect(alive).toBe(false);
+  });
+
+  it('generates a title in the background without touching session messages or events', async () => {
+    const previousModel = process.env.CHIEF_TITLE_MODEL;
+    process.env.CHIEF_TITLE_MODEL = 'title-model-override';
+    try {
+      const requests: ChatRequest[] = [];
+      const titleChat: TitleChat = async (request) => {
+        requests.push(structuredClone(request));
+        return titleResponse('Fix session title generation');
+      };
+      const { baseUrl, client, close } = await startServer(
+        [{ content: 'Done.' }],
+        {},
+        { titleChat },
+      );
+      const session = await createSession(baseUrl);
+      const beforeEvents = await postChat(
+        baseUrl,
+        session.id,
+        'Please fix the session title generation flow',
+      );
+      const pendingDetail = await json<Record<string, any>>(
+        await fetch(`${baseUrl}/sessions/${session.id}`),
+      );
+      expect(pendingDetail).toMatchObject({
+        title: 'New chat',
+        title_status: 'pending',
+      });
+      const inspectBefore = openDatabase(dbPath);
+      const messagesBefore = inspectBefore.countMessages(session.id);
+      inspectBefore.close();
+
+      await waitFor(async () => {
+        const detail = await json<Record<string, any>>(
+          await fetch(`${baseUrl}/sessions/${session.id}`),
+        );
+        return detail.title_status === 'done';
+      }, 4_000);
+      const detail = await json<Record<string, any>>(
+        await fetch(`${baseUrl}/sessions/${session.id}`),
+      );
+      expect(detail).toMatchObject({
+        title: 'Fix session title generation',
+        title_status: 'done',
+        title_source: 'generated',
+        updated_at: pendingDetail.updated_at,
+      });
+      expect(detail.events).toEqual(beforeEvents);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toMatchObject({
+        model: 'title-model-override',
+        stream: false,
+        think: false,
+        keep_alive: '30m',
+        options: { num_ctx: 16_384, temperature: 0.2, num_predict: 24 },
+      });
+      expect(requests[0]!.messages).toEqual([
+        { role: 'system', content: TITLE_SYSTEM },
+        {
+          role: 'user',
+          content:
+            'Please fix the session title generation flow\n\nAssistant reply:\nDone.',
+        },
+      ]);
+      expect(client.requests).toHaveLength(1);
+
+      const inspectAfter = openDatabase(dbPath);
+      try {
+        expect(inspectAfter.countMessages(session.id)).toBe(messagesBefore);
+        const titleCalls = inspectAfter.connection
+          .prepare(
+            "SELECT outcome FROM model_calls WHERE session_id = ? AND kind = 'title' ORDER BY rowid",
+          )
+          .all(session.id) as Array<{ outcome: string }>;
+        expect(titleCalls).toEqual([{ outcome: 'generated' }]);
+        const runCalls = inspectAfter.connection
+          .prepare(
+            "SELECT COUNT(*) AS count FROM model_calls WHERE session_id = ? AND kind = 'run'",
+          )
+          .get(session.id) as { count: number };
+        expect(runCalls.count).toBeGreaterThan(0);
+      } finally {
+        inspectAfter.close();
+      }
+      await close();
+    } finally {
+      if (previousModel === undefined) delete process.env.CHIEF_TITLE_MODEL;
+      else process.env.CHIEF_TITLE_MODEL = previousModel;
+    }
+  });
+
+  it('aborts an in-flight title request when a run starts and retries after the run', async () => {
+    const signals: AbortSignal[] = [];
+    let calls = 0;
+    const titleChat: TitleChat = (_request, signal) => {
+      calls += 1;
+      signals.push(signal);
+      if (calls === 1) return new Promise<ChatResponse>(() => {});
+      return Promise.resolve(titleResponse('Title after rerun'));
+    };
+    const { baseUrl, client } = await startServer(
+      [{ content: 'First answer.' }, { content: 'Second answer.' }],
+      {},
+      { titleChat },
+    );
+    const session = await createSession(baseUrl);
+    await postChat(baseUrl, session.id, 'First question');
+    await waitFor(() => calls === 1);
+    expect(signals[0]!.aborted).toBe(false);
+
+    let abortedAtRunStart: boolean | undefined;
+    const secondEvents = await postChat(
+      baseUrl,
+      session.id,
+      'Second question',
+      (event) => {
+        if (event.type === 'user_message' && abortedAtRunStart === undefined) {
+          abortedAtRunStart = signals[0]!.aborted;
+        }
+      },
+    );
+    expect(secondEvents.some((event) => event.type === 'assistant_text')).toBe(true);
+    expect(abortedAtRunStart).toBe(true);
+    expect(signals[0]!.aborted).toBe(true);
+
+    await waitFor(() => calls === 2);
+    await waitFor(async () => {
+      const detail = await json<Record<string, any>>(
+        await fetch(`${baseUrl}/sessions/${session.id}`),
+      );
+      return detail.title_status === 'done';
+    });
+    const detail = await json<Record<string, any>>(
+      await fetch(`${baseUrl}/sessions/${session.id}`),
+    );
+    expect(detail).toMatchObject({
+      title: 'Title after rerun',
+      title_status: 'done',
+      title_source: 'generated',
+    });
+
+    const inspect = openDatabase(dbPath);
+    try {
+      const titleCalls = inspect.connection
+        .prepare(
+          "SELECT outcome FROM model_calls WHERE session_id = ? AND kind = 'title' ORDER BY rowid",
+        )
+        .all(session.id) as Array<{ outcome: string }>;
+      expect(titleCalls).toEqual([
+        { outcome: 'preempted' },
+        { outcome: 'generated' },
+      ]);
+    } finally {
+      inspect.close();
+    }
+    expect(client.requests).toHaveLength(2);
+  });
+
+  it('uses the first-message fallback immediately when CHIEF_TITLES=first-message', async () => {
+    const previous = process.env.CHIEF_TITLES;
+    process.env.CHIEF_TITLES = 'first-message';
+    try {
+      let calls = 0;
+      const titleChat: TitleChat = async () => {
+        calls += 1;
+        return titleResponse('Never used');
+      };
+      const { baseUrl } = await startServer(
+        [{ content: 'Done.' }],
+        {},
+        { titleChat },
+      );
+      const session = await createSession(baseUrl);
+      const prompt = 'Please fix the parser bug and add tests';
+      await postChat(baseUrl, session.id, prompt);
+
+      const detail = await json<Record<string, any>>(
+        await fetch(`${baseUrl}/sessions/${session.id}`),
+      );
+      expect(detail).toMatchObject({
+        title: fallbackTitle(prompt),
+        title_status: 'done',
+        title_source: 'fallback',
+      });
+      expect(calls).toBe(0);
+    } finally {
+      if (previous === undefined) delete process.env.CHIEF_TITLES;
+      else process.env.CHIEF_TITLES = previous;
+    }
+  });
+
+  it('re-queues pending titles when the server starts', async () => {
+    const setup = openDatabase(dbPath);
+    let sessionId: string;
+    try {
+      const session = setup.createSession('', workspace);
+      sessionId = session.id;
+      setup.appendStep(sessionId, {
+        messages: [
+          { role: 'user', content: 'Resume a pending title after restart' },
+          { role: 'assistant', content: 'Restarted.' },
+        ],
+      });
+    } finally {
+      setup.close();
+    }
+
+    let calls = 0;
+    const titleChat: TitleChat = async () => {
+      calls += 1;
+      return titleResponse('Pending title after restart');
+    };
+    const { baseUrl } = await startServer([], {}, { titleChat });
+    await waitFor(async () => {
+      const detail = await json<Record<string, any>>(
+        await fetch(`${baseUrl}/sessions/${sessionId}`),
+      );
+      return detail.title_status === 'done';
+    }, 4_000);
+
+    const detail = await json<Record<string, any>>(
+      await fetch(`${baseUrl}/sessions/${sessionId}`),
+    );
+    expect(detail).toMatchObject({
+      title: 'Pending title after restart',
+      title_status: 'done',
+      title_source: 'generated',
+    });
+    expect(calls).toBe(1);
   });
 
   it('validates requests and rejects unknown sessions', async () => {

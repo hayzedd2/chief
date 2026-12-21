@@ -315,7 +315,7 @@ export class ChiefDatabase {
       .prepare(
         `SELECT id FROM sessions
          WHERE title_status = 'pending'
-         ORDER BY created_at ASC, id ASC`,
+         ORDER BY created_at ASC, rowid ASC`,
       )
       .all() as Array<{ id: string }>;
     return rows.map((row) => row.id);

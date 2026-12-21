@@ -151,6 +151,19 @@ describe('generateTitle', () => {
     expect(called).toBe(false);
   });
 
+  it('returns null immediately when aborted while the request is pending', async () => {
+    let signalSeen: AbortSignal | undefined;
+    const chat: TitleChat = (_request, signal) => {
+      signalSeen = signal;
+      return new Promise<ChatResponse>(() => {});
+    };
+    const controller = new AbortController();
+    const pending = generateTitle(chat, 'm', 'Fix titles', 'Done', controller.signal);
+    expect(signalSeen).not.toBeUndefined();
+    controller.abort();
+    await expect(pending).resolves.toBeNull();
+  });
+
   it('returns null for invalid model output', async () => {
     const chat: TitleChat = async () =>
       chatResponse('one two three four five six seven eight nine');

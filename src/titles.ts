@@ -110,8 +110,23 @@ export async function generateTitle(
   signal: AbortSignal,
 ): Promise<string | null> {
   if (signal.aborted) return null;
-  const response = await chat(buildTitleRequest(model, first, reply), signal);
-  if (signal.aborted) return null;
-  const content = typeof response.message?.content === 'string' ? response.message.content : '';
-  return sanitizeTitle(content);
+  let onAbort!: () => void;
+  const aborted = new Promise<null>((resolve) => {
+    onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    const request = buildTitleRequest(model, first, reply);
+    return await Promise.race([
+      chat(request, signal).then((response) => {
+        if (signal.aborted) return null;
+        const content =
+          typeof response.message?.content === 'string' ? response.message.content : '';
+        return sanitizeTitle(content);
+      }),
+      aborted,
+    ]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
 }

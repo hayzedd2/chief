@@ -23,6 +23,9 @@ export const NUM_CTX = 16_384;
 export const TEMPERATURE = 0.2;
 /** Keep the model loaded between requests so the next reply does not wait for a cold start. */
 export const KEEP_ALIVE = '30m';
+export function sharedModelOptions() {
+  return { num_ctx: NUM_CTX, temperature: TEMPERATURE };
+}
 export const DENIED_MESSAGE = 'User denied this action.';
 
 /** Build the system prompt for the selected project and its compact context snapshot. */
@@ -266,6 +269,7 @@ export class Agent {
         }
 
         let response: ChatResponse;
+        const modelStarted = Date.now();
         try {
           const result = await this.client.chat({
             model,
@@ -274,10 +278,7 @@ export class Agent {
             think,
             keep_alive: KEEP_ALIVE,
             stream: true,
-            options: {
-              num_ctx: NUM_CTX,
-              temperature: TEMPERATURE,
-            },
+            options: sharedModelOptions(),
           });
 
           if (isChatStream(result)) {
@@ -360,6 +361,19 @@ export class Agent {
           yield errorEvent;
           yield { type: 'done' };
           return;
+        } finally {
+          if (session) {
+            try {
+              session.db.recordModelCall?.(
+                session.sessionId,
+                'run',
+                Date.now() - modelStarted,
+                signal?.aborted ? 'aborted' : 'finished',
+              );
+            } catch {
+              // Run metrics must never fail the chat.
+            }
+          }
         }
 
         if (signal?.aborted) {
