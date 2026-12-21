@@ -10,6 +10,7 @@ import { PermissionManager } from './permissions.js';
 import { repairInterruptedSession, type SessionDatabase } from './sessions.js';
 import { buildProjectContext, defaultProjectRoot } from './project.js';
 import type { ShellManager } from './shells.js';
+import { logModelRequest, startDebugActivity, type DebugLog } from './debug.js';
 import {
   createToolRegistry,
   type ToolDef,
@@ -47,6 +48,7 @@ export function buildSystemPrompt(projectRoot: string, projectContext = ''): str
 }
 
 export type ChatStream = AsyncIterable<ChatResponse> & { abort?: () => void };
+type ModelResponse = ChatResponse & { prompt_eval_cached_count?: number };
 
 export interface ChatClient {
   chat(request: ChatRequest & { stream: true }): Promise<ChatStream>;
@@ -75,6 +77,7 @@ export interface SessionRunContext {
 }
 
 export interface RunOptions {
+  debug?: DebugLog;
   signal?: AbortSignal;
   history?: Message[];
   model?: string;
@@ -268,10 +271,20 @@ export class Agent {
           return;
         }
 
-        let response: ChatResponse;
+        let response: ModelResponse;
+        let chunks = 0;
+        let contentChars = 0;
+        let thinkingChars = 0;
+        let sawOutput = false;
         const modelStarted = Date.now();
+        const finishModel = startDebugActivity(
+          runOptions.debug,
+          'model',
+          { iteration: iteration + 1, model, messageCount: messages.length },
+          () => ({ chunks, contentChars, thinkingChars }),
+        );
         try {
-          const result = await this.client.chat({
+          const request: ChatRequest & { stream: true } = {
             model,
             messages,
             tools: this.tools.toOllamaTools(),
@@ -279,7 +292,9 @@ export class Agent {
             keep_alive: KEEP_ALIVE,
             stream: true,
             options: sharedModelOptions(),
-          });
+          };
+          logModelRequest(request);
+          const result = await this.client.chat(request);
 
           if (isChatStream(result)) {
             const onAbort = () => result.abort?.();
@@ -291,6 +306,16 @@ export class Agent {
             const seenToolCalls = new Set<string>();
             try {
               for await (const chunk of result) {
+                chunks += 1;
+                if (chunks === 1) runOptions.debug?.('model.first_chunk', {
+                  iteration: iteration + 1, elapsedMs: Date.now() - modelStarted,
+                });
+                if (!sawOutput && (chunk.message?.content || chunk.message?.thinking || chunk.message?.tool_calls?.length)) {
+                  sawOutput = true;
+                  runOptions.debug?.('model.first_output', {
+                    iteration: iteration + 1, elapsedMs: Date.now() - modelStarted,
+                  });
+                }
                 if (signal?.aborted) {
                   result.abort?.();
                   break;
@@ -300,6 +325,7 @@ export class Agent {
                 const deltaContent =
                   typeof chunk.message?.content === 'string' ? chunk.message.content : '';
                 if (deltaContent !== '') {
+                  contentChars += deltaContent.length;
                   content += deltaContent;
                   // Final done chunks may repeat/flush content without being an increment.
                   if (chunk.done !== true) {
@@ -309,6 +335,7 @@ export class Agent {
 
                 if (typeof chunk.message?.thinking === 'string') {
                   thinking += chunk.message.thinking;
+                  thinkingChars += chunk.message.thinking.length;
                 }
 
                 if (Array.isArray(chunk.message?.tool_calls)) {
@@ -325,7 +352,7 @@ export class Agent {
               signal?.removeEventListener('abort', onAbort);
             }
 
-            const tail = lastChunk ?? ({ model, created_at: new Date() } as ChatResponse);
+            const tail: ModelResponse = lastChunk ?? ({ model, created_at: new Date() } as ChatResponse);
             response = {
               model: typeof tail.model === 'string' ? tail.model : model,
               created_at: tail.created_at ?? new Date(),
@@ -340,6 +367,7 @@ export class Agent {
               total_duration: tail.total_duration ?? 0,
               load_duration: tail.load_duration ?? 0,
               prompt_eval_count: tail.prompt_eval_count ?? 0,
+              prompt_eval_cached_count: tail.prompt_eval_cached_count,
               prompt_eval_duration: tail.prompt_eval_duration ?? 0,
               eval_count: tail.eval_count ?? 0,
               eval_duration: tail.eval_duration ?? 0,
@@ -362,16 +390,12 @@ export class Agent {
           yield { type: 'done' };
           return;
         } finally {
+          finishModel();
           if (session) {
             try {
-              session.db.recordModelCall?.(
-                session.sessionId,
-                'run',
-                Date.now() - modelStarted,
-                signal?.aborted ? 'aborted' : 'finished',
-              );
+              session.db.recordModelCall?.(session.sessionId, 'run', Date.now() - modelStarted, signal?.aborted ? 'aborted' : 'finished');
             } catch {
-              // Run metrics must never fail the chat.
+              runOptions.debug?.('model.metrics_error');
             }
           }
         }
@@ -383,6 +407,17 @@ export class Agent {
         }
 
         await this.logModelResponse(iteration, response);
+        runOptions.debug?.('model.response', {
+          iteration: iteration + 1,
+          promptTokens: response.prompt_eval_count ?? 0,
+          cachedPromptTokens: response.prompt_eval_cached_count ?? null,
+          evalTokens: response.eval_count ?? 0,
+          toolCalls: response.message?.tool_calls?.length ?? 0,
+          promptEvalMs: Math.round((response.prompt_eval_duration ?? 0) / 1_000_000),
+          evalMs: Math.round((response.eval_duration ?? 0) / 1_000_000),
+          loadMs: Math.round((response.load_duration ?? 0) / 1_000_000),
+          totalMs: Math.round((response.total_duration ?? 0) / 1_000_000),
+        });
 
         if (runOptions.onUsage) {
           const promptTokens = typeof response.prompt_eval_count === 'number' ? response.prompt_eval_count : 0;
@@ -514,10 +549,17 @@ export class Agent {
             if (safeNeedsPermission(tool, parsedArgs) && !this.permissions.isAllowed(tool.name)) {
               const preview = safePreview(tool, parsedArgs);
               const decisionPromise = this.permissions.request({ id, name: tool.name, preview });
+              const finishPermission = startDebugActivity(runOptions.debug, 'permission', { id, tool: tool.name });
               const requestEvent: AgentEvent = { type: 'permission_request', id, name: tool.name, preview };
               persistEvent(requestEvent);
               yield requestEvent;
-              const decision = await decisionPromise;
+              let decision;
+              try {
+                decision = await decisionPromise;
+                runOptions.debug?.('permission.decision', { id, decision });
+              } finally {
+                finishPermission();
+              }
               if (!signal?.aborted) {
                 persistEvent({ type: 'permission_decision', id, decision });
               }
@@ -530,13 +572,20 @@ export class Agent {
               return;
             }
 
-            outcome = allowed
-              ? await this.tools.runValidated(tool, parsedArgs, {
+            if (allowed) {
+              const finishTool = startDebugActivity(runOptions.debug, 'tool', { id, tool: name });
+              try {
+                outcome = await this.tools.runValidated(tool, parsedArgs, {
                   signal,
                   callId: id,
                   ...(runOptions.session ? { sessionId: runOptions.session.sessionId } : {}),
-                })
-              : { ok: false, output: DENIED_MESSAGE };
+                });
+              } finally {
+                finishTool();
+              }
+            } else {
+              outcome = { ok: false, output: DENIED_MESSAGE };
+            }
           }
 
           if (signal?.aborted) {

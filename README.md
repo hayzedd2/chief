@@ -113,9 +113,24 @@ The `shell` tool runs commands with `/bin/sh -c` from the project folder. It is 
 | --- | --- | --- |
 | `OLLAMA_MODEL` | `qwen3.5:4b` | Which local Ollama model to use. |
 | `CHIEF_THINK` | off | Set to `1`, `true`, `on`, or `yes` to ask the model to think. Thinking is never shown as assistant text; it is only saved to the session log. |
+| `CHIEF_DEBUG` | on | Set to `0`, `false`, `off`, or `no` to disable server console diagnostics. |
+| `CHIEF_LOG_REQUESTS` | off | Set to `1` to print full outgoing model requests to the server console. |
 | `CHIEF_PROJECT` | current folder | Starting project folder for the server (overridden by `--project`). |
 | `CHIEF_DB_PATH` | `./data/chief.db` | Where the SQLite chat database is stored. |
 | `PORT` | `8787` | Port the web server listens on. |
+
+The web server prints timestamped `[chief]` diagnostics to its terminal. Run,
+model, tool, permission, and shell events include identifiers and timing where
+available. Long model, tool, and permission waits report progress every 10
+seconds. Shell output is summarized by character count, at most once per 10
+seconds while output is arriving. Prompt, file, shell command, and model text
+are omitted from these diagnostics. Error messages may contain details from
+the underlying operation.
+
+To inspect the exact request, start the server with
+`CHIEF_LOG_REQUESTS=1 npm run dev:server` and look for `model.request`.
+These logs can contain prompts, source code, and secrets. Keep them private and
+disable the flag when finished.
 
 ## Scripts
 

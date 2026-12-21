@@ -1,5 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import type { DebugLog } from './debug.js';
 
 /** Maximum characters kept in memory for a shell's output ring buffer. */
 export const SHELL_OUTPUT_BUFFER_LIMIT = 1_048_576;
@@ -78,6 +79,7 @@ export interface ShellStartOptions {
 }
 
 export interface ShellManagerOptions {
+  debug?: DebugLog;
   maxLifetimeMs?: number;
   maxRunningPerSession?: number;
   maxRunningGlobal?: number;
@@ -581,6 +583,10 @@ export class ManagedShell {
     return this.output.toString();
   }
 
+  get totalOutputChars(): number {
+    return this.output.totalChars;
+  }
+
   get currentStopReason(): ShellStopReason | undefined {
     return this.stopReason;
   }
@@ -873,6 +879,7 @@ export class ManagedShell {
 
 /** Tracks shell processes across agent runs so the UI can inspect and stop them. */
 export class ShellManager {
+  private readonly debug: DebugLog | undefined;
   private readonly shells = new Map<string, ManagedShell>();
   private readonly cleanupTimers = new Map<string, NodeJS.Timeout>();
   private readonly maxLifetimeMs: number;
@@ -882,6 +889,7 @@ export class ShellManager {
   private readonly bufferLimit: number | undefined;
 
   constructor(options: ShellManagerOptions = {}) {
+    this.debug = options.debug;
     this.maxLifetimeMs = options.maxLifetimeMs ?? SHELL_MAX_LIFETIME_MS;
     this.maxRunningPerSession = options.maxRunningPerSession ?? SHELL_MAX_RUNNING_PER_SESSION;
     this.maxRunningGlobal = options.maxRunningGlobal ?? SHELL_MAX_RUNNING_GLOBAL;
@@ -917,6 +925,27 @@ export class ShellManager {
           : {}),
     });
     this.shells.set(shell.id, shell);
+    if (this.debug) {
+      const debug = this.debug;
+      const details = { shellId: shell.id, sessionId: shell.sessionId ?? null, callId: shell.callId ?? null };
+      const started = Date.now();
+      let lastOutputLog = 0;
+      debug('shell.start', { ...details, pid: shell.info().pid });
+      const unsubscribe = shell.onOutput(() => {
+        const now = Date.now();
+        if (now - lastOutputLog >= 10_000) {
+          lastOutputLog = now;
+          debug('shell.output', { ...details, totalChars: shell.totalOutputChars });
+        }
+      });
+      void shell.waitForExit().then(({ code, signal }) => {
+        unsubscribe();
+        debug('shell.end', {
+          ...details, code, signal, status: shell.currentStatus,
+          totalChars: shell.totalOutputChars, elapsedMs: Date.now() - started,
+        });
+      });
+    }
     void shell.waitForExit().then(() => {
       const timer = setTimeout(() => {
         const current = this.shells.get(shell.id);

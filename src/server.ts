@@ -1,9 +1,11 @@
 import * as fs from 'node:fs/promises';
 import * as http from 'node:http';
+import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Ollama } from 'ollama';
 import { Agent, type ChatClient } from './agent.js';
+import { createConsoleDebug, debugEnabled, type DebugLog } from './debug.js';
 import { openDatabase, type ChiefDatabase } from './db.js';
 import type { PermissionDecision } from './events.js';
 import { PermissionManager } from './permissions.js';
@@ -33,6 +35,7 @@ export type ChiefServer = http.Server & {
 };
 
 export interface ChiefServerOptions {
+  debug?: boolean;
   port?: number;
   projectRoot?: string;
   uiDir?: string;
@@ -168,6 +171,7 @@ async function serveStatic(res: http.ServerResponse, uiDir: string, pathname: st
 }
 
 export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
+  const debug = (options?.debug ?? debugEnabled()) ? createConsoleDebug(true) : undefined;
   const processRoot = process.cwd();
   const uiDir = path.resolve(options?.uiDir ?? path.join(processRoot, 'dist', 'ui'));
   const ownsDatabase = !options?.db;
@@ -197,7 +201,7 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
   // Repair any sessions left mid-run before accepting requests.
   repairAllSessions(db);
 
-  const shells = new ShellManager();
+  const shells = new ShellManager({ debug });
   const defaultAgent = new Agent({ projectRoot: activeProjectRoot, client, shells });
   let currentModel = options?.model?.trim() || defaultAgent.model;
   let currentThink = options?.think ?? defaultAgent.think;
@@ -388,12 +392,15 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
           return;
         }
 
+        debug?.('approval.received', { id, decision, sessionId: activeRun?.sessionId ?? null });
+
         sendJson(res, 200, { ok: true });
         return;
       }
 
       if (method === 'POST' && pathname === '/stop') {
         if (activeRun) {
+          debug?.('run.stop_requested', { sessionId: activeRun.sessionId });
           activeRun.controller.abort();
           activeRun.permissions.cancelAll();
           sendJson(res, 200, { ok: true, stopped: true });
@@ -548,9 +555,21 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
         }
 
         totalTokens = 0;
+        const runId = randomUUID();
+        const started = Date.now();
+        const runDebug: DebugLog | undefined = debug
+          ? (event, details) => debug(event, { sessionId, runId, ...details })
+          : undefined;
+        runDebug?.('run.start', {
+          model: currentModel,
+          think: currentThink,
+          promptChars: rawPrompt.length,
+          attachments: attachments.length,
+        });
 
         const onClose = () => {
           if (!res.writableEnded && activeRun?.controller === controller) {
+            runDebug?.('run.client_disconnected');
             controller.abort();
             permissions.cancelAll();
           }
@@ -560,6 +579,7 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
         try {
           for await (const event of runAgent.run(agentPrompt, {
             signal: controller.signal,
+            debug: runDebug,
             session: { db, sessionId },
             displayPrompt: rawPrompt,
             model: currentModel,
@@ -578,6 +598,23 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
               });
             },
           })) {
+            switch (event.type) {
+              case 'tool_start':
+                runDebug?.('tool.requested', { id: event.id, tool: event.name });
+                break;
+              case 'tool_result':
+                runDebug?.('tool.result', { id: event.id, ok: event.ok, outputChars: event.output.length });
+                break;
+              case 'permission_request':
+                runDebug?.('permission.requested', { id: event.id, tool: event.name });
+                break;
+              case 'assistant_text':
+                runDebug?.('assistant.complete', { chars: event.text.length });
+                break;
+              case 'error':
+                runDebug?.('run.error', { message: event.message });
+                break;
+            }
             if (event.type === 'done' && controller.signal.aborted) {
               sendSse(res, { type: 'interrupted' });
               sendSse(res, event);
@@ -586,6 +623,7 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
             sendSse(res, event);
           }
         } finally {
+          runDebug?.('run.end', { elapsedMs: Date.now() - started, aborted: controller.signal.aborted });
           res.off('close', onClose);
           releaseRun();
           if (!res.writableEnded) {
@@ -647,6 +685,7 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
       sendJson(res, 404, { error: 'Not found.' });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      debug?.('request.error', { method, pathname, message });
       if (!res.headersSent) {
         sendJson(res, 500, { error: message });
       } else {
