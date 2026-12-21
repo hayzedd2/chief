@@ -552,7 +552,8 @@ describe('shell', () => {
       command: "node -e \"process.stdout.write('a'.repeat(40000))\"",
     });
     expect(result.ok).toBe(true);
-    expect(result.output).toContain(`[output truncated at ${SHELL_OUTPUT_LIMIT} characters]`);
+    expect(result.output).toContain('characters omitted');
+    expect(result.output).toContain('28000 characters omitted');
     expect(result.output.length).toBeLessThan(SHELL_OUTPUT_LIMIT + 100);
   });
 });

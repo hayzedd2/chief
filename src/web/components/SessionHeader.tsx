@@ -3,7 +3,7 @@ import {
   MoreHorizontal,
   PanelRight,
   Plus,
-  Sparkles,
+  Brain,
 } from 'lucide-react';
 import { SidebarRevealTrigger } from '@/components/SidebarRevealTrigger';
 import { Button } from '@/components/ui/button';
@@ -93,7 +93,7 @@ export function SessionHeader({
               onSelect={onToggleThink}
               className="gap-2 px-2.5 py-1.5 text-xs text-[#d4d4d4]"
             >
-              <Sparkles className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <Brain className="size-3.5 text-muted-foreground" aria-hidden="true" />
               <span className="flex-1">Thinking</span>
               <span className="font-mono text-[11px] text-muted-foreground">
                 {think ? 'ON' : 'OFF'}
