@@ -1,114 +1,157 @@
 # Chief
 
-A local coding agent that runs against an Ollama model with a browser UI. Chief works inside any project folder you choose, asks before changing files, keeps a persistent multi-session chat history, and logs raw model responses for debugging.
+Chief is a small, local coding assistant for your computer. It runs entirely against [Ollama](https://ollama.com) models on your own machine, works inside whatever project folder you pick, and asks for your permission before it changes files or runs commands. You can use it from a terminal or from a browser-based chat UI that looks and feels a bit like an IDE.
+
+In plain terms: you tell Chief what you want, it reads the project, proposes changes, runs tools, and shows you the result — while keeping every chat saved locally so you can come back to it later.
+
+## What it can do
+
+- **Chat in the browser or terminal.** The web UI supports streaming replies, a Stop button while the model is writing, model selection, a token counter, and an optional "thinking" mode for models that support it.
+- **Work in any project folder.** Each chat is tied to one project folder. Before a chat starts, you pick a folder from your recent projects or use a native folder picker (macOS) to add a new one.
+- **Keep a chat history.** Sessions are stored in a local SQLite database. You can switch between chats, start new ones, and delete old ones from the sidebar.
+- **Browse your project files.** A side panel shows the project's file tree, lets you preview files with syntax highlighting, refresh the listing, and attach files to your message with the paperclip button or by typing `@`. Slash commands like `/new`, `/think`, and `/files` are built into the composer.
+- **Make safe, visible edits.** `write_file`, `edit_file`, and `delete_path` require your approval. File tools are locked inside the chosen project folder, so paths with `../` or absolute paths outside the project are rejected. Changes are shown as syntax-highlighted code and diffs.
+- **Run commands and dev servers.** The shell tools can run one-off commands and long-running processes such as dev servers. Running shells appear in a floating chip above the composer; clicking it opens a popover with live logs, uptime, a Stop button, and an Open button for localhost URLs. When a shell stops or crashes, a notice appears under the reply.
+- **Ask before acting.** Every permission prompt offers three choices: allow once, always allow that tool for this session, or deny. If you deny, the model is told `"User denied this action."` and can try another approach. `list_dir`, `read_file`, `shell_output`, and `shell_stop` never need approval.
+- **Debug if you need to.** Every raw model response is written to `logs/session-<timestamp>.jsonl`.
 
 ## Requirements
 
-- Node.js 20+
-- Ollama running locally with a tool-calling model (default: `qwen3.5:4b`)
+- Node.js 20 or newer
+- Ollama running locally with a model that supports tool calling (default: `qwen3.5:4b`)
 
 ```bash
 ollama pull qwen3.5:4b
 ollama serve
 ```
 
-Keep Ollama's context at 16K or higher if you launch it with an override; Chief sends `num_ctx: 16384` and `temperature: 0.2` per request.
+Chief sends `num_ctx: 16384` and `temperature: 0.2` with each request. If you start Ollama with a custom context size, keep it at 16K or higher.
 
-## Setup
+## Install
 
 ```bash
 npm install
 npm run build
-npm link   # optional: makes the `chief` command available globally
+npm link   # optional: makes the `chief` command available anywhere
 ```
 
-## Usage
+## Run Chief
 
-One-shot (defaults to the current directory; pass `--project` to choose a folder):
+### In the terminal
+
+One-shot prompt (defaults to the current folder; use `--project` to pick another):
 
 ```bash
 chief --project ~/code/my-app "Create hello.ts that prints hello"
 ```
 
-or without linking:
+Or without linking the command:
 
 ```bash
 npm run dev -- --project . "Create hello.ts that prints hello"
 ```
 
-Interactive session:
+Interactive chat session:
 
 ```bash
 chief --project ~/code/my-app
 ```
 
-Web UI:
+Inside an interactive session, type `/exit` or `/quit` to leave. When a tool needs permission, answer `y` (allow once), `a` (always allow this tool for the session), or `n` (deny).
+
+### In the browser
+
+For development, run the backend and the Vite UI in two terminals:
 
 ```bash
 npm run dev:server   # backend on http://127.0.0.1:8787
-npm run dev:ui       # Vite UI on http://127.0.0.1:5173
+npm run dev:ui       # UI on http://127.0.0.1:5173
 ```
 
-Each chat is locked to the project folder it was created in. In a new chat, click the project selector below the composer to open the project modal, search and choose a recent project, or choose Add project to open the native macOS folder picker. Recent projects are kept in the browser.
+For a single production server after `npm run build`:
 
-Inside an interactive session, use `/exit` or `/quit` to leave.
+```bash
+npm start            # serves the API and built UI on http://127.0.0.1:8787
+```
 
-When a tool needs permission, Chief shows a preview and asks:
+## Using the web UI
 
-- `y` — allow once
-- `a` — always allow this tool for this session
-- `n` — deny; the model receives `"User denied this action."` and can adapt
+1. **Start a chat.** Click **New chat** or use `/new` in the composer. From the project selector under the composer, choose a recent project or add a new folder.
+2. **Ask for something.** Type your message, attach project files with the paperclip or `@` mentions, and send it. The reply streams in as it is generated; the square button stops generation if you change your mind.
+3. **Review tool calls.** Each tool call can be expanded to show its input and result. File edits show highlighted diffs, and shell calls show the `$` command, a status badge (`Exited 0`, `Failed (code N)`, `Running`, or `Stopped`), and a scrollable output tail. A past result that says `Running` updates to `No longer running` if that shell no longer exists (for example after a server restart).
+4. **Approve or deny changes.** A permission card appears for actions that need approval. "Always allow" lasts for the current session only.
+5. **Watch running shells.** While any shell is running — or a crashed shell has not been dismissed — a chip floats above the composer. The popover shows each shell's command, status dot, uptime, last 20 log lines (auto-scrolled), and a Stop button. Servers that print a `http://localhost` address get an Open button. Crashed shells stay listed as `Exited (code N)` until you dismiss them.
+6. **Manage chats.** The sidebar lists recent sessions; the session menu lets you delete a chat after confirming. Deleting a chat also stops any shells that chat started.
 
-## Environment
+The UI checks shell status every 2 seconds only while a shell is running, and refreshes immediately when shell tools finish or change state. When the server shuts down (`SIGINT` or `SIGTERM`), it stops all running shells.
 
-| Variable | Default | Purpose |
+## How the shell tools work
+
+The `shell` tool runs commands with `/bin/sh -c` from the project folder. It is **not** OS-sandboxed, so commands can access things outside the project — only run Chief in folders and with commands you trust.
+
+- **Automatic backgrounding.** Commands that try to background themselves with a trailing `&`, `nohup`, `disown`, or `setsid` are rejected. Chief handles long-running processes itself.
+- **Smart return.** A command returns when it exits, when its output has been quiet for 1.5 seconds (after at least one chunk), or when `yield_ms` expires (default 10 seconds, max 120 seconds). If it is still running, you get status `running` and a shell id to check on it later.
+- **Waiting for servers.** Pass `ready: { port }` (preferred) or `ready: { match }` (plain text) so Chief waits until a server is actually ready. `ready.timeout_ms` defaults to 30 seconds (max 120 seconds).
+- **Reading and stopping.** `shell_output` returns only new output since the last read and accepts an optional `wait_ms` (max 30 seconds). `shell_stop` ends the whole process group, sending `SIGTERM` first and `SIGKILL` after 3 seconds.
+- **Output limits.** The model sees at most 12,000 characters per result: the first 2,000 characters, a note showing how much was skipped, and the last 10,000 characters. Internally each shell keeps the last 1 MB of output in memory.
+- **Resource limits.** Up to 3 shells can run per chat and 5 in total. Shells that keep running after a reply are stopped automatically after 30 minutes.
+
+## Limits and safeguards
+
+- `read_file` stops after 20,000 characters.
+- `edit_file` requires the old text to match exactly once; otherwise the model is told to read the file again.
+- Invalid tool arguments produce a readable error that includes a valid example call.
+- Three identical tool calls in a row stop the run with a loop error.
+- The agent stops after 10 model iterations without a final answer.
+- Before each run, Chief adds a small project snapshot (file tree and excerpts from key files such as `README.md`, `package.json`, `pyproject.toml`, `Cargo.toml`, and `go.mod`) to the system prompt.
+
+## Environment variables
+
+| Variable | Default | What it does |
 | --- | --- | --- |
-| `OLLAMA_MODEL` | `qwen3.5:4b` | Local Ollama model name |
-| `CHIEF_THINK` | off | Set to `1`, `true`, `on`, or `yes` to request model thinking. Thinking is never printed as assistant text and is only written to the session log. |
-| `CHIEF_PROJECT` | current directory | Initial project folder for the server (overridden by `--project`). |
-| `CHIEF_DB_PATH` | `./data/chief.db` | SQLite database path for the web server. |
+| `OLLAMA_MODEL` | `qwen3.5:4b` | Which local Ollama model to use. |
+| `CHIEF_THINK` | off | Set to `1`, `true`, `on`, or `yes` to ask the model to think. Thinking is never shown as assistant text; it is only saved to the session log. |
+| `CHIEF_PROJECT` | current folder | Starting project folder for the server (overridden by `--project`). |
+| `CHIEF_DB_PATH` | `./data/chief.db` | Where the SQLite chat database is stored. |
+| `PORT` | `8787` | Port the web server listens on. |
 
 ## Scripts
 
 ```bash
-npm test         # Vitest unit tests (sandbox, tools, permissions, agent loop)
-npm run build    # Compile TypeScript to dist/
-npm run dev -- "prompt"
-npm run smoke    # Verify the model returns a list_dir tool call; prints PASS or FAIL
+npm run dev          # CLI in development mode
+npm run dev:server   # Backend API for the web UI
+npm run dev:ui       # Vite dev server for the web UI
+npm start            # Production server (API + built UI)
+npm test             # Run all unit tests once
+npm run test:watch   # Run tests in watch mode
+npm run typecheck:ui # Type-check the browser UI
+npm run build        # Build the server and the browser UI
+npm run smoke        # Ask the real model for a list_dir call; prints PASS or FAIL
 ```
-
-## Behavior
-
-- Tools: `list_dir`, `read_file`, `write_file`, `edit_file`, `delete_path`, `shell`, `shell_output`, `shell_stop`.
-- File tools work in the selected project folder. Tool paths are relative to that project root (use `src/index.ts` or `.` for the root). Paths are resolved with real paths and confined to the project root; `../`, outside absolute paths, and escaping symlinks are rejected.
-- The `shell` tool runs commands with `/bin/sh -c` from the selected project folder (not OS-sandboxed, so shell commands can access outside the project). Every command starts the same way and returns when it exits, when output has been idle for 1.5s (after at least one chunk), or when `yield_ms` elapses (default 10s, max 120s). If it is still running you get status `running` and a shell id. Model-facing output is capped at 12,000 characters: the first 2,000, an omitted-count marker, and the last 10,000; the in-memory ring buffer keeps the last 1 MB.
-- For servers, pass `ready: { port }` (preferred) or `ready: { match }` (plain substring) to wait for readiness. `ready.timeout_ms` defaults to 30s (max 120s) and replaces both `yield_ms` and idle-return while set. Result statuses are `exited`, `running`, `ready`, or `stopped`. `shell_output` reads only new output from a per-shell cursor (with optional `wait_ms`, max 30s), and `shell_stop` ends a shell's process group (SIGTERM, then SIGKILL after 3s). Commands that background themselves with a trailing `&`, `nohup`, `disown`, or `setsid` are rejected because backgrounding is automatic. Running shells are limited to 3 per session and 5 globally, and detached shells are auto-stopped after 30 minutes.
-- The UI shows a floating shell chip above the composer while any shell is running or a crashed shell has not been dismissed. Clicking it opens a shadcn Popover listing each command with a status dot, uptime, the last 20 log lines (auto-scrolled), Stop for running shells, and an Open button when the output contains a localhost URL. Crashed shells stay listed as `Exited (code N)` until dismissed. Shell, shell_output, and shell_stop calls in the transcript render the `$` command, a status badge (`Exited 0`, `Failed (code N)`, `Running`, `Stopped`), a scrollable output tail, and a Stop button for running shells; a past `running` result whose shell no longer exists shows `No longer running`. Stopping or finishing a background shell shows a "Shell stopped" / "Shell finished" / "Shell failed" line beneath the response. Shell state is read from `GET /sessions/:id/shells` and stopped with session-checked `POST /shells/:id/stop`, polling every 2 seconds only while a shell is running and refreshing on shell events otherwise.
-- Before each run, Chief refreshes a bounded project context snapshot (project tree and excerpts from key files such as `README.md`, `package.json`, `pyproject.toml`, `Cargo.toml`, and `go.mod`) in the system prompt.
-- `write_file`, `edit_file`, `delete_path`, and `shell` require permission. `list_dir`, `read_file`, `shell_output`, and `shell_stop` are auto-allowed.
-- `read_file` stops at 20,000 characters.
-- `edit_file` requires `old` to match exactly once; otherwise the model is told to read the file again.
-- Invalid tool arguments return a readable error with a valid example call.
-- Three identical consecutive tool calls stop the run with a loop error.
-- The loop stops after 10 model iterations without a final answer.
-- Every raw model response is appended to `logs/session-<timestamp>.jsonl`.
-- The agent yields typed events (`src/events.ts`); the CLI is responsible for printing them.
 
 ## Project layout
 
 ```text
 src/
-  events.ts       typed event contract shared by the agent and UI
-  permissions.ts  allow once / always / deny broker
-  project.ts      folder validation, project context, directory/file listing
-  shells.ts       background/foreground shell process manager
-  tools.ts        project sandbox, tool registry, and file/shell tools
-  agent.ts        message loop, guards, and session logging
-  db.ts           SQLite sessions, messages, events, and settings
-  server.ts       HTTP/SSE API and static UI server
+  agent.ts        message loop, safety guards, and session logging
   cli.ts          terminal interface
+  db.ts           SQLite storage for sessions, messages, events, settings
+  events.ts       shared event types used by the agent and UI
+  permissions.ts  allow once / always / deny handling
+  project.ts      folder validation, project context, file listing
+  server.ts       HTTP/SSE API and static UI server
+  sessions.ts     session event and message bookkeeping
+  shells.ts       background process manager, output buffers, stop handling
   smoke.ts        real-model tool-calling check
-  web/            React browser UI
-test/             Vitest unit tests
-logs/             runtime session logs (gitignored)
+  tools.ts        file sandbox and all tool definitions
+  web/            React browser UI (components, hooks, helpers)
+test/             Vitest unit tests, including UI helper tests in test/web/
+logs/             raw model session logs (not committed)
+data/             local SQLite database (not committed)
 ```
+
+## Notes
+
+- `data/`, `logs/`, `dist/`, `node_modules/`, and local `workspace/` contents are gitignored.
+- Chats, messages, and tool events are saved in SQLite and stay available across restarts. Shell process state and live output live in memory only, so after a server restart old shell ids are gone and the UI labels them `No longer running`.
+- Project folders are remembered in the browser, so recent projects are available the next time you open the UI on the same machine and browser.
