@@ -13,12 +13,19 @@ export interface RecordedOutcome extends ToolOutcome {
 
 export interface ToolRunRuntime {
   permissions: PermissionManager;
+  approval?: (input: { toolName: string; command?: string }) => boolean;
   signal?: AbortSignal;
   sessionId?: string;
   emitEvent: (event: AgentEvent, yieldEvent: boolean) => void;
   persistEvent: (event: AgentEvent | PermissionDecisionEvent) => void;
   recordOutcome: (callId: string, outcome: RecordedOutcome) => void;
   recordPlan: (callId: string, steps: PlanStep[]) => void;
+  runSubagent?: (request: {
+    role: 'explorer' | 'executor';
+    description: string;
+  }) => Promise<ToolOutcome>;
+  onToolStart?: (callId: string, name: string, args: unknown) => void;
+  onToolResult?: (callId: string, name: string, outcome: RecordedOutcome) => void;
 }
 
 function errorMessage(error: unknown): string {
@@ -33,9 +40,15 @@ function safePreview(tool: ToolDef, args: unknown): string {
   }
 }
 
-export function toAiTools(registry: ToolRegistry, runtime: ToolRunRuntime): ToolSet {
+export function toAiTools(
+  registry: ToolRegistry,
+  runtime: ToolRunRuntime,
+  onlyNames?: readonly string[],
+): ToolSet {
   const result: ToolSet = {};
+  const allowedNames = onlyNames ? new Set(onlyNames) : null;
   for (const def of registry.list()) {
+    if (allowedNames && !allowedNames.has(def.name)) continue;
     const schema = z.toJSONSchema(def.schema, { io: 'input' }) as Record<string, unknown>;
     delete schema.$schema;
     result[def.name] = tool({
@@ -61,6 +74,7 @@ export function toAiTools(registry: ToolRegistry, runtime: ToolRunRuntime): Tool
         }
 
         const args = validation.args;
+        runtime.onToolStart?.(callId, def.name, args);
         let outcome: RecordedOutcome;
         let prechecked: ToolOutcome | null = null;
         if (def.precheck) {
@@ -76,19 +90,27 @@ export function toAiTools(registry: ToolRegistry, runtime: ToolRunRuntime): Tool
         } else {
           let allowed = true;
           if (def.needsPermission(args) && !runtime.permissions.isAllowed(def.name)) {
-            const preview = safePreview(def, args);
-            const decisionPromise = runtime.permissions.request({
-              id: callId,
-              name: def.name,
-              preview,
-            });
-            runtime.emitEvent(
-              { type: 'permission_request', id: callId, name: def.name, preview },
-              true,
-            );
-            const decision = await decisionPromise;
-            runtime.persistEvent({ type: 'permission_decision', id: callId, decision });
-            allowed = !runtime.signal?.aborted && decision !== 'deny';
+            const command =
+              args && typeof args === 'object' && typeof (args as { command?: unknown }).command === 'string'
+                ? (args as { command: string }).command
+                : undefined;
+            const needsPrompt =
+              runtime.approval?.({ toolName: def.name, ...(command ? { command } : {}) }) ?? true;
+            if (needsPrompt) {
+              const preview = safePreview(def, args);
+              const decisionPromise = runtime.permissions.request({
+                id: callId,
+                name: def.name,
+                preview,
+              });
+              runtime.emitEvent(
+                { type: 'permission_request', id: callId, name: def.name, preview },
+                true,
+              );
+              const decision = await decisionPromise;
+              runtime.persistEvent({ type: 'permission_decision', id: callId, decision });
+              allowed = !runtime.signal?.aborted && decision !== 'deny';
+            }
           }
 
           if (runtime.signal?.aborted) {
@@ -98,6 +120,7 @@ export function toAiTools(registry: ToolRegistry, runtime: ToolRunRuntime): Tool
               ...(runtime.signal ? { signal: runtime.signal } : {}),
               callId,
               ...(runtime.sessionId ? { sessionId: runtime.sessionId } : {}),
+              ...(runtime.runSubagent ? { runSubagent: runtime.runSubagent } : {}),
             });
           } else {
             outcome = { ok: false, output: DENIED_MESSAGE };
@@ -108,6 +131,7 @@ export function toAiTools(registry: ToolRegistry, runtime: ToolRunRuntime): Tool
         if (def.name === 'update_plan' && outcome.ok) {
           runtime.recordPlan(callId, (args as { steps: PlanStep[] }).steps);
         }
+        runtime.onToolResult?.(callId, def.name, outcome);
         return outcome.output;
       },
     });

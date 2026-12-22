@@ -24,7 +24,7 @@ describe('buildSystemPrompt', () => {
   it('builds a sectioned course-style prompt from runtime context', () => {
     const prompt = buildSystemPrompt({
       workingDirectory: '/project/app',
-      toolNames: ['read_file', 'grep'],
+      toolNames: ['read_file', 'grep', 'ask_user'],
       gitBranch: 'main',
       projectContext: 'Use npm test for verification.',
       verificationCommands: ['npm run typecheck', 'npm test'],
@@ -33,11 +33,12 @@ describe('buildSystemPrompt', () => {
     expect(prompt).toContain('You are Chief, a coding agent working in: /project/app');
     expect(prompt).toContain('# Agency');
     expect(prompt).toContain('Do NOT explain what you WOULD do');
-    expect(prompt).toContain('Available tools: read_file, grep.');
+    expect(prompt).toContain('Available tools: read_file, grep, ask_user.');
     expect(prompt).toContain('Search before reading');
     expect(prompt).toContain('Current branch: main');
     expect(prompt).toContain('# Guardrails');
     expect(prompt).toContain('Do not add new dependencies');
+    expect(prompt).toContain('# Handling Ambiguity');
     expect(prompt).toContain('# Verification');
     expect(prompt).toContain('1. `npm run typecheck`');
     expect(prompt).toContain('2. `npm test`');
@@ -48,9 +49,10 @@ describe('buildSystemPrompt', () => {
   });
 
   it('omits optional sections when runtime context is absent', () => {
-    const prompt = buildSystemPrompt({ workingDirectory: '/project/app' });
+    const prompt = buildSystemPrompt({ workingDirectory: '/project/app', toolNames: ['read_file'] });
     expect(prompt).not.toContain('Current branch:');
     expect(prompt).not.toContain('# Project Instructions');
+    expect(prompt).not.toContain('# Handling Ambiguity');
     expect(prompt).toContain('No verification commands were discovered');
     expect(prompt).not.toContain('# Current Plan');
   });

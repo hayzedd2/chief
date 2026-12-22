@@ -86,35 +86,3 @@ export function storedMessagesToModelMessages(
 
   return result;
 }
-
-export interface ModelCallAssistantMessage {
-  role: 'assistant';
-  content?: string;
-  toolCalls?: ToolCall[];
-}
-
-export function assistantMessageFromParts(parts: ReadonlyArray<unknown>): ModelCallAssistantMessage | null {
-  let content = '';
-  const toolCalls: ToolCall[] = [];
-  for (const rawPart of parts) {
-    if (!rawPart || typeof rawPart !== 'object') continue;
-    const part = rawPart as { type?: string; text?: string; toolCallId?: string; toolName?: string; input?: unknown };
-    if (part.type === 'text') content += part.text ?? '';
-    else if (part.type === 'tool-call') {
-      const call = {
-        ...(part.toolCallId ? { id: part.toolCallId } : {}),
-        function: {
-          name: part.toolName ?? '',
-          arguments: parseArguments(part.input),
-        },
-      } as ToolCall;
-      toolCalls.push(call);
-    }
-  }
-  if (content === '' && toolCalls.length === 0) return null;
-  return {
-    role: 'assistant',
-    content,
-    ...(toolCalls.length > 0 ? { toolCalls } : {}),
-  };
-}

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
-import { ToolLoopAgent, isStepCount, pruneMessages, type ModelMessage } from 'ai';
+import { ToolLoopAgent, isStepCount, type ModelMessage } from 'ai';
 import type {
   AgentEvent,
   PermissionDecisionEvent,
@@ -16,10 +16,12 @@ import { repairInterruptedSession, type SessionDatabase } from './sessions.js';
 import { defaultProjectRoot } from './project.js';
 import type { ShellManager } from './shells.js';
 import { logModelRequest, startDebugActivity, type DebugLog } from './debug.js';
-import { estimateTokens, explicitlyWithoutTools } from './modelContext.js';
+import { estimateTokens, explicitlyWithoutTools, pruneStepMessages } from './context.js';
 import { buildSystemPrompt } from './system.js';
 import { discoverGitBranch, readProjectContext } from './projectContext.js';
 import { discoverVerificationCommands } from './verification.js';
+import { discoverSkills, skillDirectories } from './skills.js';
+import { createApproval, parseApprovalEnv, type ApprovalConfig } from './approval.js';
 import { toAiTools, DENIED_MESSAGE, type RecordedOutcome, type ToolRunRuntime } from './agentTools.js';
 import {
   createLanguageModel,
@@ -31,7 +33,7 @@ import {
   type ChatStream,
 } from './model.js';
 import { storedMessagesToModelMessages } from './messageStore.js';
-import type { ToolOutcome, ToolRegistry } from './tools.js';
+import { createToolRegistry, type ToolOutcome, type ToolRegistry } from './tools.js';
 
 export { buildSystemPrompt, type PromptContext } from './system.js';
 export {
@@ -94,6 +96,7 @@ export interface AgentOptions {
   logDir?: string;
   maxIterations?: number;
   shells?: ShellManager;
+  approval?: ApprovalConfig;
 }
 
 /** CHIEF_THINK is off unless explicitly set to a truthy value. */
@@ -187,6 +190,8 @@ export class Agent {
   readonly think: boolean;
   readonly maxIterations: number;
   readonly sessionLogPath: string;
+  readonly skills: ReturnType<typeof discoverSkills>;
+  readonly approval: ApprovalConfig;
 
   private readonly client?: ChatClient;
 
@@ -196,8 +201,13 @@ export class Agent {
     this.think = options.think ?? readThinkFlag(process.env.CHIEF_THINK);
     this.maxIterations = Math.max(1, Math.floor(options.maxIterations ?? MAX_ITERATIONS));
     this.projectRoot = path.resolve(options.projectRoot ?? defaultProjectRoot());
-    this.tools = toToolRegistry(this.projectRoot, options.shells);
+    this.skills = discoverSkills(skillDirectories(this.projectRoot));
+    this.tools = createToolRegistry(this.projectRoot, {
+      ...(options.shells ? { shells: options.shells } : {}),
+      skills: this.skills,
+    });
     this.permissions = options.permissions ?? new PermissionManager();
+    this.approval = options.approval ?? parseApprovalEnv(process.env.CHIEF_APPROVAL);
     this.client = options.client;
 
     const logDir = path.resolve(options.logDir ?? path.join(process.cwd(), 'logs'));
@@ -233,6 +243,10 @@ export class Agent {
         ...(currentPlan ? { plan: currentPlan } : {}),
         verificationCommands,
         toolNames: this.tools.names(),
+        skills: this.skills.map((skill) => ({
+          name: skill.name,
+          description: skill.description,
+        })),
       });
 
     let history: ModelMessage[];
@@ -308,8 +322,10 @@ export class Agent {
       queue.push({ type: 'done' });
     };
 
+    const approval = createApproval(this.approval);
     const runtime: ToolRunRuntime = {
       permissions: this.permissions,
+      approval,
       ...(signal ? { signal: combinedSignal } : {}),
       ...(session ? { sessionId: session.sessionId } : {}),
       emitEvent: (event, yieldEvent) => emitEvent(event, yieldEvent),
@@ -317,6 +333,76 @@ export class Agent {
       recordOutcome: (callId, outcome) => outcomes.set(callId, outcome),
       recordPlan: (callId, steps) => plans.set(callId, steps),
     };
+
+    const runSubagent: NonNullable<ToolRunRuntime['runSubagent']> = async ({ role, description }) => {
+      const explorerModel = process.env.CHIEF_EXPLORER_MODEL?.trim() || model;
+      const executorModel = process.env.CHIEF_EXECUTOR_MODEL?.trim() || model;
+      const roleModel = role === 'executor' ? executorModel : explorerModel;
+      const subRuntime: ToolRunRuntime = {
+        permissions: this.permissions,
+        approval,
+        signal: combinedSignal,
+        ...(session ? { sessionId: session.sessionId } : {}),
+        // Subagent activity is streamed live but not written into the parent's conversation rows.
+        emitEvent: (event) => {
+          queue.push(event);
+        },
+        persistEvent: () => {},
+        recordOutcome: () => {},
+        recordPlan: () => {},
+        onToolStart: (callId, name, args) => {
+          queue.push({ type: 'tool_start', id: callId, name, args });
+        },
+        onToolResult: (callId, name, outcome) => {
+          queue.push({
+            type: 'tool_result',
+            id: callId,
+            ok: outcome.ok,
+            output: outcome.output,
+            ...(outcome.interrupted ? { interrupted: true } : {}),
+          });
+        },
+      };
+      const roleToolNames =
+        role === 'executor'
+          ? ['list_dir', 'read_file', 'grep', 'write_file', 'edit_file', 'delete_path', 'shell', 'shell_output', 'shell_stop']
+          : ['list_dir', 'read_file', 'grep'];
+      const subTools = toAiTools(this.tools, subRuntime, roleToolNames);
+      const subModel = createLanguageModel({
+        model: roleModel,
+        ...(this.client ? { client: this.client } : {}),
+      });
+      const instructions =
+        role === 'executor'
+          ? `You are an executor subagent. Follow instructions precisely.\nWorking directory: ${this.projectRoot}\nDo NOT ask questions. Do NOT explore beyond what is needed. Execute the task, verify it, and report what changed and what you verified.`
+          : `You are an explorer subagent. Investigate and report back concisely.\nWorking directory: ${this.projectRoot}\nUse read_file, grep, and list_dir to gather context. Do NOT modify files or run commands.`;
+      const subAgent = new ToolLoopAgent({
+        id: `chief-${role}`,
+        model: subModel,
+        instructions,
+        tools: subTools,
+        stopWhen: isStepCount(role === 'executor' ? 15 : 5),
+        temperature: TEMPERATURE,
+        providerOptions: {
+          ollama: { think, options: { num_ctx: NUM_CTX } },
+        },
+        toolCallConcurrency: 1,
+      });
+      try {
+        const result = await subAgent.generate({ prompt: description, abortSignal: combinedSignal });
+        const label = role === 'executor' ? 'Executor' : 'Explorer';
+        return {
+          ok: true,
+          output: result.text
+            ? `[${label}: ${result.steps.length} steps]\n${result.text}`
+            : `(no response from ${role})`,
+        };
+      } catch (error) {
+        const label = role === 'executor' ? 'Executor' : 'Explorer';
+        return { ok: false, output: `${label} error: ${errorMessage(error)}` };
+      }
+    };
+    runtime.runSubagent = runSubagent;
 
     const aiTools = toolsDisabledByUser ? {} : toAiTools(this.tools, runtime);
     const languageModel = createLanguageModel({
@@ -396,10 +482,7 @@ export class Agent {
           },
           toolCallConcurrency: 1,
           prepareStep: ({ messages: stepMessages, stepNumber }) => {
-            const pruned = pruneMessages({
-              messages: stepMessages,
-              toolCalls: 'before-last-3-messages',
-            });
+            const pruned = pruneStepMessages(stepMessages);
             const overridden = pruned.map((message) => {
               if (message.role !== 'tool' || typeof message.content === 'string') return message;
               const content = message.content.map((part) => {
@@ -787,9 +870,3 @@ function extractToolOutput(output: unknown): string {
   }
 }
 
-import { createToolRegistry } from './tools.js';
-import type { ShellManager as ShellManagerType } from './shells.js';
-
-function toToolRegistry(projectRoot: string, shells?: ShellManagerType): ToolRegistry {
-  return createToolRegistry(projectRoot, shells ? { shells } : {});
-}

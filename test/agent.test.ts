@@ -190,6 +190,9 @@ describe('Agent configuration', () => {
       'list_dir',
       'read_file',
       'grep',
+      'load_skill',
+      'ask_user',
+      'task',
       'write_file',
       'edit_file',
       'delete_path',
@@ -316,7 +319,7 @@ describe('Agent tool loop', () => {
         { role: 'assistant', content: 'Done.' },
       ],
     })) {}
-    expect(client.requests[0]?.tools).toHaveLength(10);
+    expect(client.requests[0]?.tools).toHaveLength(13);
     expect(client.requests[0]?.messages).toEqual([
       { role: 'system', content: buildSystemPrompt({ workingDirectory: workspace }) },
       { role: 'user', content: 'Inspect secret-project.ts' },
@@ -730,5 +733,91 @@ describe('Agent guards and session log', () => {
       { type: 'error', message: 'Ollama request failed: connection refused' },
       { type: 'done' },
     ]);
+  });
+});
+
+describe('task subagents', () => {
+  it('delegates research to an isolated read-only explorer subagent', async () => {
+    const { agent, client } = makeAgent([
+      {
+        tool_calls: [
+          {
+            name: 'task',
+            arguments: { description: 'Find the files in this project.', subagent_type: 'explorer' },
+          },
+        ],
+      },
+      { content: 'Found hello.ts.' },
+      { content: 'All done.' },
+    ]);
+
+    const events = await collect(agent, 'Research the project');
+    const taskResult = events.find(
+      (event) => event.type === 'tool_result' && event.output.includes('[Explorer: 1 steps]'),
+    );
+    expect(taskResult).toMatchObject({
+      type: 'tool_result',
+      ok: true,
+      output: '[Explorer: 1 steps]\nFound hello.ts.',
+    });
+    expect(events.at(-2)).toEqual({ type: 'assistant_text', text: 'All done.' });
+    expect(client.requests).toHaveLength(3);
+
+    const explorerRequest = client.requests[1]!;
+    expect(explorerRequest.tools?.map((tool) => tool.function.name)).toEqual([
+      'list_dir',
+      'read_file',
+      'grep',
+    ]);
+    expect(explorerRequest.messages?.[0]?.content).toContain('explorer subagent');
+    expect(explorerRequest.messages?.at(-1)).toEqual({
+      role: 'user',
+      content: 'Find the files in this project.',
+    });
+  });
+
+  it('runs an executor subagent with shared permission prompts', async () => {
+    const { agent, client } = makeAgent([
+      {
+        tool_calls: [
+          {
+            name: 'task',
+            arguments: {
+              description: 'Create notes.txt with hello.',
+              subagent_type: 'executor',
+            },
+          },
+        ],
+      },
+      {
+        tool_calls: [
+          {
+            name: 'write_file',
+            arguments: { path: 'notes.txt', content: 'hello' },
+          },
+        ],
+      },
+      { content: 'Created notes.txt.' },
+      { content: 'Finished.' },
+    ]);
+
+    const events = await collect(agent, 'Implement the change', (event) => {
+      expect(event.name).toBe('write_file');
+      return 'allow_once';
+    });
+    expect(await readFile(path.join(workspace, 'notes.txt'), 'utf8')).toBe('hello');
+    expect(
+      events.find(
+        (event) => event.type === 'tool_result' && event.output.includes('[Executor: 2 steps]'),
+      ),
+    ).toMatchObject({ ok: true, output: '[Executor: 2 steps]\nCreated notes.txt.' });
+    expect(events.some((event) => event.type === 'permission_request' && event.name === 'write_file')).toBe(true);
+    expect(events.at(-2)).toEqual({ type: 'assistant_text', text: 'Finished.' });
+    expect(client.requests).toHaveLength(4);
+
+    const executorRequest = client.requests[1]!;
+    expect(executorRequest.tools?.map((tool) => tool.function.name)).toContain('write_file');
+    expect(executorRequest.tools?.map((tool) => tool.function.name)).not.toContain('task');
+    expect(executorRequest.messages?.[0]?.content).toContain('executor subagent');
   });
 });

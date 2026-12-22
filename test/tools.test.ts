@@ -7,6 +7,7 @@ import {
   createToolRegistry,
   GREP_MATCH_LIMIT,
   LIST_LIMIT,
+  READ_CHAR_LIMIT,
   READ_LIMIT,
   rejectsManualBackgrounding,
   SHELL_OUTPUT_LIMIT,
@@ -84,12 +85,15 @@ afterEach(async () => {
 });
 
 describe('tool registry', () => {
-  it('exposes the ten tools, permission flags, and Ollama tool schemas', () => {
+  it('exposes the thirteen tools, permission flags, and Ollama tool schemas', () => {
     expect(tools.names()).toEqual([
       'update_plan',
       'list_dir',
       'read_file',
       'grep',
+      'load_skill',
+      'ask_user',
+      'task',
       'write_file',
       'edit_file',
       'delete_path',
@@ -101,6 +105,9 @@ describe('tool registry', () => {
     expect(tools.get('list_dir')?.needsPermission({ path: '.' })).toBe(false);
     expect(tools.get('read_file')?.needsPermission({ path: 'a.ts' })).toBe(false);
     expect(tools.get('grep')?.needsPermission({ pattern: 'x' })).toBe(false);
+    expect(tools.get('load_skill')?.needsPermission({ name: 'x' })).toBe(false);
+    expect(tools.get('ask_user')?.needsPermission({ question: 'q', options: ['a', 'b'] })).toBe(false);
+    expect(tools.get('task')?.needsPermission({ description: 'x' })).toBe(false);
     expect(tools.get('write_file')?.needsPermission({ path: 'a.ts', content: 'x' })).toBe(true);
     expect(tools.get('edit_file')?.needsPermission({ path: 'a.ts', old: 'a', new: 'b' })).toBe(true);
     expect(tools.get('delete_path')?.needsPermission({ path: 'a.ts' })).toBe(true);
@@ -323,28 +330,48 @@ describe('read_file', () => {
 
     expect(await tools.execute('read_file', { path: 'hello.ts' })).toEqual({
       ok: true,
-      output: 'console.log("hello");\n',
+      output: '1: console.log("hello");\n2: ',
     });
     expect(await tools.execute('read_file', { path: 'alias.ts' })).toEqual({
       ok: true,
-      output: 'console.log("hello");\n',
+      output: '1: console.log("hello");\n2: ',
     });
   });
 
-  it('truncates output at exactly 20,000 characters including the notice', async () => {
-    const exact = 'e'.repeat(READ_LIMIT);
-    await writeFile(path.join(root, 'exact.txt'), exact);
-    expect(await tools.execute('read_file', { path: 'exact.txt' })).toEqual({
+  it('caps output at 500 numbered lines and supports offset/limit pagination', async () => {
+    const lines = Array.from({ length: READ_LIMIT + 5 }, (_, index) => `line ${index + 1}`);
+    await writeFile(path.join(root, 'long.txt'), lines.join('\n'));
+    const first = await tools.execute('read_file', { path: 'long.txt' });
+    expect(first.ok).toBe(true);
+    const firstLines = first.output.split('\n');
+    expect(firstLines[0]).toBe('1: line 1');
+    expect(firstLines[READ_LIMIT - 1]).toBe('500: line 500');
+    expect(firstLines.at(-1)).toContain(`truncated at ${READ_LIMIT} lines`);
+    expect(firstLines.at(-1)).toContain(`of ${lines.length}`);
+    expect(first.output).not.toContain('501: line 501');
+
+    const next = await tools.execute('read_file', { path: 'long.txt', offset: 501, limit: 10 });
+    expect(next).toEqual({
       ok: true,
-      output: exact,
+      output: ['501: line 501', '502: line 502', '503: line 503', '504: line 504', '505: line 505'].join('\n'),
     });
 
+    const capped = await tools.execute('read_file', { path: 'long.txt', offset: 1, limit: READ_LIMIT + 1 });
+    expect(capped.ok).toBe(false);
+    expect(capped.output).toContain('Invalid arguments for read_file');
+
+    const beyond = await tools.execute('read_file', { path: 'long.txt', offset: 9999 });
+    expect(beyond.ok).toBe(false);
+    expect(beyond.output).toContain('beyond the end');
+  });
+
+  it('caps very long lines at the character limit with a visible notice', async () => {
     await writeFile(path.join(root, 'long.txt'), 'a'.repeat(25_000));
     const result = await tools.execute('read_file', { path: 'long.txt' });
     expect(result.ok).toBe(true);
-    expect(result.output.length).toBe(READ_LIMIT);
-    expect(result.output).toContain('truncated');
-    expect(result.output.startsWith('a'.repeat(100))).toBe(true);
+    expect(result.output.length).toBe(READ_CHAR_LIMIT);
+    expect(result.output).toContain('truncated at 20000 characters');
+    expect(result.output.startsWith('1: ' + 'a'.repeat(100))).toBe(true);
   });
 
   it('blocks escapes, broken symlinks, and invalid paths without throwing', async () => {
@@ -1184,5 +1211,32 @@ describe('argument validation', () => {
     for (const name of tools.names()) {
       expect(result.output).toContain(name);
     }
+  });
+});
+
+describe('ask_user', () => {
+  it('formats a question with numbered options and awaits a response', async () => {
+    const result = await tools.execute('ask_user', {
+      question: 'Which approach should I use?',
+      options: ['Options A', 'Option B'],
+    });
+    expect(result).toEqual({
+      ok: true,
+      output:
+        'Asked: "Which approach should I use?"\nOptions:\n1. Options A\n2. Option B\n\n(Awaiting user response.)',
+    });
+  });
+
+  it('requires two to four non-empty options', async () => {
+    const tooFew = await tools.execute('ask_user', { question: 'Which?', options: ['Only one'] });
+    expect(tooFew.ok).toBe(false);
+    expect(tooFew.output).toContain('Invalid arguments for ask_user');
+
+    const tooMany = await tools.execute('ask_user', {
+      question: 'Which?',
+      options: ['1', '2', '3', '4', '5'],
+    });
+    expect(tooMany.ok).toBe(false);
+    expect(tooMany.output).toContain('Invalid arguments for ask_user');
   });
 });

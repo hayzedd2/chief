@@ -6,6 +6,7 @@ export interface PromptContext {
   gitBranch?: string;
   projectContext?: string;
   verificationCommands?: readonly string[];
+  skills?: readonly { name: string; description: string }[];
   plan?: readonly PlanStep[];
 }
 
@@ -14,6 +15,9 @@ export const DEFAULT_TOOL_NAMES = [
   'list_dir',
   'read_file',
   'grep',
+  'load_skill',
+  'ask_user',
+  'task',
   'write_file',
   'edit_file',
   'delete_path',
@@ -76,6 +80,16 @@ export function buildSystemPrompt(context: PromptContext): string {
 - If a tool result says "User denied this action.", say the action was not performed because permission was denied.
 - If a tool reports an error, explain it briefly and fix it if needed.`);
 
+  if (toolNames.includes('ask_user')) {
+    sections.push(`# Handling Ambiguity
+When the task is ambiguous or has multiple valid approaches:
+1. Search the code or docs to gather context first.
+2. Use ask_user to let the user choose. Do NOT guess.
+3. Examples: "add auth" -> ask OAuth or JWT; "set up a db" -> ask Postgres or SQLite.
+
+Specific tasks (with file paths, line numbers, or precise instructions) do not need ask_user. Act directly.`);
+  }
+
   sections.push(`# Planning
 - For multi-step work (3 or more steps, multiple files, or dependent changes), call update_plan before starting. Keep the plan short and concrete.
 - Keep exactly one step in_progress while working. Mark it completed and update the plan before moving to the next step.
@@ -96,6 +110,15 @@ export function buildSystemPrompt(context: PromptContext): string {
   if (context.projectContext) {
     sections.push(`# Project Instructions (from AGENTS.md)
 ${context.projectContext}`);
+  }
+
+  if (context.skills && context.skills.length > 0) {
+    const lines = context.skills
+      .map((skill) => `- ${skill.name}: ${skill.description}`)
+      .join('\n');
+    sections.push(`# Skills
+The following skills are available. Call load_skill with the name to get full content.
+${lines}`);
   }
 
   sections.push(`# Communication

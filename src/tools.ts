@@ -3,6 +3,7 @@ import * as net from 'node:net';
 import * as path from 'node:path';
 import { z } from 'zod';
 import type { Tool as OllamaTool } from 'ollama';
+import { SKILL_MAX_CHARS, type Skill } from './skills.js';
 import {
   IDLE_MIN_WAIT_MS,
   IDLE_RETURN_MS,
@@ -39,6 +40,11 @@ export interface ToolRunContext {
   callId?: string;
   /** Session that started the shell, so shells can be scoped per chat. */
   sessionId?: string;
+  /** Run an isolated explorer or executor subagent for the task tool. */
+  runSubagent?: (request: {
+    role: 'explorer' | 'executor';
+    description: string;
+  }) => Promise<ToolOutcome>;
 }
 
 export interface ToolDef<Args = any> {
@@ -58,7 +64,8 @@ export type ValidationResult =
   | { ok: true; tool: ToolDef; args: any }
   | { ok: false; output: string };
 
-export const READ_LIMIT = 20_000;
+export const READ_LIMIT = 500;
+export const READ_CHAR_LIMIT = 20_000;
 export const LIST_LIMIT = 200;
 export const GREP_MATCH_LIMIT = 50;
 const GREP_LINE_LIMIT = 240;
@@ -381,6 +388,8 @@ export interface ToolRegistry {
 export interface ToolRegistryOptions {
   /** Shared shell process manager; a private one is created when omitted. */
   shells?: ShellManager;
+  /** Discovered project/global skills available through load_skill. */
+  skills?: readonly Skill[];
 }
 
 export function createToolRegistry(
@@ -389,6 +398,8 @@ export function createToolRegistry(
 ): ToolRegistry {
   const root = path.resolve(projectRoot);
   const shellManager = options.shells ?? new ShellManager();
+  const skills = options.skills ?? [];
+  const skillsByName = new Map(skills.map((skill) => [skill.name, skill]));
 
   const relativePath = (description: string) =>
     z
@@ -404,6 +415,19 @@ export function createToolRegistry(
 
   const readFileSchema = z.object({
     path: relativePath('File to read.'),
+    offset: z
+      .number()
+      .int()
+      .min(1)
+      .optional()
+      .describe('Start line (1-indexed). Defaults to 1.'),
+    limit: z
+      .number()
+      .int()
+      .min(1)
+      .max(READ_LIMIT)
+      .optional()
+      .describe(`Maximum lines to return (default and max ${READ_LIMIT}).`),
   });
 
   const grepSchema = z.object({
@@ -414,6 +438,30 @@ export function createToolRegistry(
       .min(1)
       .optional()
       .describe('Optional file glob filter, e.g. "*.ts" or "*.{ts,tsx}".'),
+  });
+
+  const loadSkillSchema = z.object({
+    name: z.string().min(1).describe('Skill name as listed in the # Skills section.'),
+  });
+
+  const askUserSchema = z.object({
+    question: z.string().min(1).describe('The question to ask the user.'),
+    options: z
+      .array(z.string().min(1))
+      .min(2)
+      .max(4)
+      .describe('Two to four concrete options for the user to pick from.'),
+  });
+
+  const taskSchema = z.object({
+    description: z
+      .string()
+      .min(1)
+      .describe('Complete instructions for the subagent, including goal, scope, constraints, and verification.'),
+    subagent_type: z
+      .enum(['explorer', 'executor'])
+      .default('explorer')
+      .describe('Subagent role: explorer (read-only research) or executor (focused implementation).'),
   });
 
   const writeFileSchema = z.object({
@@ -612,15 +660,16 @@ EXAMPLES:
     },
     {
       name: 'read_file',
-      description: `Read a UTF-8 text file from the project. Returns the file content; output is truncated after 20,000 characters with a visible notice.
+      description: `Read a UTF-8 text file from the project. Returns numbered lines (N: text); output is capped at ${READ_LIMIT} lines.
 
-WHEN TO USE: viewing a file before editing it, checking configuration or source code, reading a file path named by the user.
-WHEN NOT TO USE: listing directories (use list_dir); searching across many files (use grep).
-DO NOT USE FOR: writing or editing files, running commands, or guessing file contents.
+WHEN TO USE: viewing file contents before editing it, checking configuration or source code, reading a file path named by the user, paginating large files with offset and limit.
+WHEN NOT TO USE: listing directories (use list_dir); searching across files (use grep).
+DO NOT USE FOR: writing or editing files, running commands, searching code (use grep), or guessing file contents.
 
-USAGE: path is relative to the project root, e.g. "src/index.ts". Read a file before using edit_file on it or overwriting it.
+USAGE: path is relative to the project root, e.g. "src/index.ts". offset is a 1-indexed start line (default 1). limit is the maximum number of lines to return (default and max ${READ_LIMIT}). Output is capped at ${READ_LIMIT} lines and ${READ_CHAR_LIMIT.toLocaleString('en-US')} characters, with a visible truncation notice. Line numbers are for reading only; do not include them in edit_file. Read a file before using edit_file on it or overwriting it.
 EXAMPLES:
 - Read a source file: read_file({"path":"src/index.ts"})
+- Read part of a large file: read_file({"path":"src/index.ts","offset":501,"limit":200})
 - Read a config: read_file({"path":"package.json"})`,
       schema: readFileSchema,
       example: 'read_file({"path":"hello.ts"})',
@@ -633,10 +682,25 @@ EXAMPLES:
 
           const content = await fs.readFile(safe.target, 'utf8');
           readFiles.add(safe.target);
-          if (content.length <= READ_LIMIT) return ok(content);
-
-          const notice = `\n...[truncated at ${READ_LIMIT} characters]`;
-          return ok(content.slice(0, READ_LIMIT - notice.length) + notice);
+          const lines = content.split('\n');
+          const start = (args.offset ?? 1) - 1;
+          if (start > 0 && start >= lines.length) {
+            return fail(`Offset ${args.offset} is beyond the end of ${args.path} (${lines.length} lines).`);
+          }
+          const maxLines = Math.min(args.limit ?? READ_LIMIT, READ_LIMIT);
+          const selected = lines.slice(start, start + maxLines);
+          const lastShown = start + selected.length;
+          let output = selected
+            .map((line, index) => `${start + index + 1}: ${line}`)
+            .join('\n');
+          const linesTruncated = lastShown < lines.length;
+          if (output.length > READ_CHAR_LIMIT) {
+            const notice = `\n...[truncated at ${READ_CHAR_LIMIT} characters; use offset/limit to continue]`;
+            output = output.slice(0, READ_CHAR_LIMIT - notice.length) + notice;
+          } else if (linesTruncated) {
+            output += `\n... (truncated at ${maxLines} lines; showing lines ${start + 1}-${lastShown} of ${lines.length}; use offset to continue)`;
+          }
+          return ok(output);
         } catch (error) {
           const code = errorCode(error);
           if (code === 'ENOENT') return fail(`File not found: ${args.path}`);
@@ -736,6 +800,95 @@ EXAMPLES:
         } catch (error) {
           return fail(`Could not search "${args.path}": ${errorMessage(error)}`);
         }
+      },
+    },
+    {
+      name: 'load_skill',
+      description: `Load the full markdown content of an available project skill. Returns the SKILL.md content, capped at ${SKILL_MAX_CHARS.toLocaleString('en-US')} characters.
+
+WHEN TO USE: the task touches a domain listed in the # Skills section of your instructions, and you need the full guidance before acting.
+WHEN NOT TO USE: unrelated tasks, or tasks where the skill name is not listed in # Skills; general file reading (use read_file).
+DO NOT USE FOR: guessing skill names, reading arbitrary files, or running commands.
+
+USAGE: name must match a skill listed in # Skills. Output is capped at ${SKILL_MAX_CHARS} characters with a visible truncation notice.
+EXAMPLES:
+- Load a skill: load_skill({"name":"auth-patterns"})`,
+      schema: loadSkillSchema,
+      example: 'load_skill({"name":"auth-patterns"})',
+      needsPermission: () => false,
+      preview: () => '',
+      run: async (args: z.infer<typeof loadSkillSchema>): Promise<ToolOutcome> => {
+        const skill = skillsByName.get(args.name);
+        if (!skill) {
+          return fail(
+            `Unknown skill: ${args.name}. Available skills: ${
+              skills.length ? skills.map((item) => item.name).join(', ') : '(none)'
+            }.`,
+          );
+        }
+        try {
+          const content = await fs.readFile(skill.path, 'utf8');
+          if (content.length <= SKILL_MAX_CHARS) return ok(content);
+          return ok(
+            `${content.slice(0, SKILL_MAX_CHARS)}\n... (truncated at ${SKILL_MAX_CHARS} chars)`,
+          );
+        } catch (error) {
+          return fail(`Could not load skill "${args.name}": ${errorMessage(error)}`);
+        }
+      },
+    },
+    {
+      name: 'ask_user',
+      description: `Ask the user a multiple-choice question and return it formatted for the conversation.
+
+WHEN TO USE: scoping ambiguous tasks, choosing between approaches, resolving a missing detail before acting.
+WHEN NOT TO USE: you already have enough context to proceed; specific tasks with file paths, line numbers, or precise instructions.
+DO NOT USE FOR: rhetorical questions, progress updates, or permission requests.
+
+USAGE: question is one clear sentence. options must contain 2 to 4 concrete choices. The tool returns "(Awaiting user response.)" so you should stop after asking and let the user answer in their next message.
+EXAMPLES:
+- Ask about an approach: ask_user({"question":"Which authentication approach should I use?","options":["OAuth","JWT sessions","Session cookies"]})
+- Clarify scope: ask_user({"question":"Should I update the existing API or add a new endpoint?","options":["Update existing API","Add new endpoint"]})`,
+      schema: askUserSchema,
+      example:
+        'ask_user({"question":"Which approach should I use?","options":["Option A","Option B"]})',
+      needsPermission: () => false,
+      preview: () => '',
+      run: async (args: z.infer<typeof askUserSchema>): Promise<ToolOutcome> => {
+        const formatted = args.options.map((option, index) => `${index + 1}. ${option}`).join('\n');
+        return ok(`Asked: "${args.question}"\nOptions:\n${formatted}\n\n(Awaiting user response.)`);
+      },
+    },
+    {
+      name: 'task',
+      description: `Delegate work to a focused subagent with an isolated context.
+Explorer (default): read-only research using read_file, grep, and list_dir. Use for searching across many files, understanding patterns, and gathering context.
+Executor: implementation using the project file/shell tools with the parent's approval policy. Use for focused, well-specified changes with a verification step.
+
+WHEN TO USE: research across many files or gathering context (explorer); bulk or multi-file implementation with precise instructions (executor).
+WHEN NOT TO USE: ambiguous requirements (use ask_user), architectural decisions the parent should make, or single-step tasks the parent can do directly.
+DO NOT USE FOR: asking the user questions, exploring without a specific question, or delegating a vague task.
+
+USAGE: description is the subagent's full prompt. Give it the goal, relevant files, constraints, and verification steps. Subagents cannot ask the user questions and return a concise summary. Explorer uses 5 steps; executor uses 15 steps.
+EXAMPLES:
+- Research a pattern: task({"description":"Find every place the tool registry is created and summarize the call sites.","subagent_type":"explorer"})
+- Implement a change: task({"description":"In src/config.ts rename port to serverPort and update imports. Run npm test and report the result.","subagent_type":"executor"})`,
+      schema: taskSchema,
+      example:
+        'task({"description":"Find all references to the old config name and summarize them.","subagent_type":"explorer"})',
+      needsPermission: () => false,
+      preview: () => '',
+      run: async (
+        args: z.infer<typeof taskSchema>,
+        context?: ToolRunContext,
+      ): Promise<ToolOutcome> => {
+        if (!context?.runSubagent) {
+          return fail('Subagents are not available in this context.');
+        }
+        return context.runSubagent({
+          role: args.subagent_type,
+          description: args.description,
+        });
       },
     },
     {
