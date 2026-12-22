@@ -3,6 +3,7 @@ dist/
 coverage/
 logs/
 data/
+eval-results/
 .env
 .DS_Store
 

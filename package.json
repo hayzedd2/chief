@@ -21,7 +21,8 @@
     "typecheck:ui": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "smoke": "tsx src/smoke.ts"
+    "smoke": "tsx src/smoke.ts",
+    "eval:commitmood": "tsx eval/commitmood.ts"
   },
   "engines": {
     "node": ">=20"

@@ -152,18 +152,36 @@ size, compaction counts, cached prompt tokens when reported by Ollama, and
 timings. `model.first_output` reports the time until the first content,
 thinking, or tool-call chunk.
 
+## Evaluation harness
+
+`npm run eval:commitmood` runs the CommitMood reference task against a real
+Ollama model in a fresh workspace and records duration, first-answer latency,
+model/tool calls, repeated file writes, build/test results, and per-trial
+artifacts under `eval-results/`. Sampling can be varied without changing the
+agent:
+
+```bash
+npm run eval:commitmood -- --label baseline
+npm run eval:commitmood -- --label temp08 --temperature 0.8 --think false --trials 2
+npm run eval:commitmood -- --label model-default --temperature default
+```
+
+Use `--help` for all options. The harness times out after 900 seconds per trial
+by default and runs `go build ./...` and `go test ./...` on each result.
+
 ## Scripts
 
 ```bash
-npm run dev          # CLI in development mode
-npm run dev:server   # Backend API for the web UI
-npm run dev:ui       # Vite dev server for the web UI
-npm start            # Production server (API + built UI)
-npm test             # Run all unit tests once
-npm run test:watch   # Run tests in watch mode
-npm run typecheck:ui # Type-check the browser UI
-npm run build        # Build the server and the browser UI
-npm run smoke        # Ask the real model for a list_dir call; prints PASS or FAIL
+npm run dev             # CLI in development mode
+npm run dev:server      # Backend API for the web UI
+npm run dev:ui          # Vite dev server for the web UI
+npm start               # Production server (API + built UI)
+npm test                # Run all unit tests once
+npm run test:watch      # Run tests in watch mode
+npm run typecheck:ui    # Type-check the browser UI
+npm run build           # Build the server and the browser UI
+npm run smoke           # Ask the real model for a list_dir call; prints PASS or FAIL
+npm run eval:commitmood # Run the CommitMood evaluation harness
 ```
 
 ## Project layout
@@ -185,6 +203,7 @@ src/
   tools.ts        file sandbox and all tool definitions
   web/            React browser UI (components, hooks, helpers)
 test/             Vitest unit tests, including UI helper tests in test/web/
+eval/             evaluation harnesses for real-model tasks
 logs/             raw model session logs (not committed)
 data/             local SQLite database (not committed)
 ```
