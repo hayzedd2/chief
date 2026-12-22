@@ -31,6 +31,7 @@ import {
   KEEP_ALIVE,
   NUM_CTX,
   TEMPERATURE,
+  TITLE_TEMPERATURE,
   type ChatClient,
   type ChatStream,
 } from './model.js';
@@ -43,6 +44,7 @@ export {
   KEEP_ALIVE,
   NUM_CTX,
   TEMPERATURE,
+  TITLE_TEMPERATURE,
   type ChatClient,
   type ChatStream,
 } from './model.js';
@@ -50,8 +52,8 @@ export { DENIED_MESSAGE };
 
 export const MAX_ITERATIONS = 50;
 
-export function sharedModelOptions() {
-  return { num_ctx: NUM_CTX, temperature: TEMPERATURE };
+export function sharedModelOptions(temperature = TEMPERATURE) {
+  return { num_ctx: NUM_CTX, temperature };
 }
 
 export interface UsageInfo {

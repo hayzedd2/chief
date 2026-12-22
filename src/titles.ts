@@ -1,5 +1,5 @@
 import type { ChatRequest, ChatResponse } from 'ollama';
-import { KEEP_ALIVE, sharedModelOptions } from './agent.js';
+import { KEEP_ALIVE, sharedModelOptions, TITLE_TEMPERATURE } from './agent.js';
 
 export const TITLE_SYSTEM =
   'You write short titles for chat conversations about software work. Reply with only the title: 3 to 5 words, no quotes, no trailing punctuation.';
@@ -92,7 +92,7 @@ export function buildTitleRequest(
     think: false,
     keep_alive: KEEP_ALIVE,
     options: {
-      ...sharedModelOptions(),
+      ...sharedModelOptions(TITLE_TEMPERATURE),
       num_predict: TITLE_NUM_PREDICT,
     },
     messages: [

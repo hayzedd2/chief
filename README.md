@@ -33,7 +33,7 @@ ollama pull qwen3.5:4b
 ollama serve
 ```
 
-Chief sends `num_ctx: 16384` and `temperature: 0.2` with each request. If you start Ollama with a custom context size, keep it at 16K or higher.
+Chief sends `num_ctx: 16384` with each request. The coding agent uses `temperature: 0.7` so retries do not deterministically repeat the same failed action; background title generation uses `temperature: 0.2`. If you start Ollama with a custom context size, keep it at 16K or higher.
 
 ## Install
 

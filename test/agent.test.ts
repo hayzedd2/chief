@@ -166,7 +166,7 @@ async function readLog(agent: Agent): Promise<any[]> {
 }
 
 describe('Agent configuration', () => {
-  it('uses the default model, 16k context, temperature 0.2, and thinking off', async () => {
+  it('uses the default model, 16k context, temperature 0.7, and thinking off', async () => {
     const { agent, client } = makeAgent([{ content: 'All done.' }]);
     const events = await collect(agent, 'Do the thing');
 
@@ -183,7 +183,7 @@ describe('Agent configuration', () => {
     expect(request.keep_alive).toBe(KEEP_ALIVE);
     expect(KEEP_ALIVE).toBe('30m');
     expect(NUM_CTX).toBe(16_384);
-    expect(TEMPERATURE).toBe(0.2);
+    expect(TEMPERATURE).toBe(0.7);
     expect(request.think).toBe(false);
     expect(request.stream).toBe(true);
     expect(request.tools?.map((tool) => tool.function.name)).toEqual([

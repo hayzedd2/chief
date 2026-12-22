@@ -14,7 +14,10 @@ import type { ChatRequest, ChatResponse, Message, ToolCall } from 'ollama';
 export const KEEP_ALIVE = '30m';
 export const DEFAULT_MODEL = 'qwen3.5:4b';
 export const NUM_CTX = 16_384;
-export const TEMPERATURE = 0.2;
+/** Main agent sampling: enough variety to escape repeated failed actions. */
+export const TEMPERATURE = 0.7;
+/** Deterministic short background title generation. */
+export const TITLE_TEMPERATURE = 0.2;
 
 export type ChatStream = AsyncIterable<ChatResponse> & { abort?: () => void };
 
