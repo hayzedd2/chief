@@ -1,5 +1,6 @@
 import { Check, CircleAlert, CircleX, Square } from 'lucide-react';
 import { AssistantMessage } from '@/components/AssistantMessage';
+import { PlanCard } from '@/components/PlanCard';
 import { ToolGroup } from '@/components/ToolGroup';
 import { UserMessage } from '@/components/UserMessage';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -59,6 +60,12 @@ export function Transcript({
                   tokensPerSecond={item.tokensPerSecond}
                   streaming={item.streaming}
                 />
+              </div>
+            );
+          case 'plan':
+            return (
+              <div key={item.id} className={wrapperClass}>
+                <PlanCard steps={item.steps} />
               </div>
             );
           case 'toolGroup':

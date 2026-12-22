@@ -63,6 +63,14 @@ async function renderEvent(agent: Agent, rl: Interface, event: AgentEvent): Prom
     case 'assistant_text':
       console.log(`\nChief: ${event.text}`);
       break;
+    case 'plan':
+      console.log('\nPlan:');
+      for (const step of event.steps) {
+        const mark =
+          step.status === 'completed' ? '✓' : step.status === 'in_progress' ? '→' : ' ';
+        console.log(`  [${mark}] ${step.step}`);
+      }
+      break;
     case 'tool_start':
       console.log(`  → ${event.name} ${formatArgs(event.args)}`);
       break;

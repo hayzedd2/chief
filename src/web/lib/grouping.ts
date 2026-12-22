@@ -2,12 +2,14 @@ import {
   DENIED_TOOL_OUTPUT,
   type AssistantDisplayItem,
   type DisplayItem,
+  type PlanDisplayItem,
   type ToolCall,
   type ToolGroupDisplayItem,
   type UiEvent,
 } from './types';
 
 const TOOL_LABELS: Record<string, string> = {
+  update_plan: 'Plan',
   list_dir: 'List',
   read_file: 'Read',
   write_file: 'Write',
@@ -82,7 +84,9 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
   const items: DisplayItem[] = [];
   let current: ToolGroupDisplayItem | null = null;
   let activeAssistant: AssistantDisplayItem | null = null;
+  let activePlan: PlanDisplayItem | null = null;
   let pendingMetrics: { durationMs?: number; tokensPerSecond?: number } | null = null;
+  const planCallIds = new Set<string>();
 
   const closeGroup = () => {
     current = null;
@@ -120,7 +124,24 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
         closeGroup();
         closeAssistant();
         pendingMetrics = null;
+        activePlan = null;
         items.push({ type: 'user', id: `user-${index}`, text: event.text });
+        break;
+
+      case 'plan':
+        closeGroup();
+        closeAssistant();
+        pendingMetrics = null;
+        if (activePlan) {
+          activePlan.steps = event.steps;
+        } else {
+          activePlan = {
+            type: 'plan',
+            id: `plan-${event.id}`,
+            steps: event.steps,
+          };
+          items.push(activePlan);
+        }
         break;
 
       case 'assistant_delta':
@@ -163,6 +184,11 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
       case 'tool_start': {
         closeAssistant();
         pendingMetrics = null;
+        if (event.name === 'update_plan') {
+          planCallIds.add(event.id);
+          closeGroup();
+          break;
+        }
         const group = ensureGroup(event.id);
         const existing = group.calls.find((call) => call.id === event.id);
         if (existing) {
@@ -183,6 +209,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'permission_request': {
         closeAssistant();
+        if (planCallIds.has(event.id)) break;
         const group = ensureGroup(event.id);
         let call = group.calls.find((entry) => entry.id === event.id);
         if (!call) {
@@ -202,6 +229,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'permission_decision': {
         closeAssistant();
+        if (planCallIds.has(event.id)) break;
         const call = findCall(event.id);
         if (call?.permission?.state === 'pending') {
           call.permission = {
@@ -215,6 +243,10 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'tool_result': {
         closeAssistant();
+        if (planCallIds.has(event.id)) {
+          planCallIds.delete(event.id);
+          break;
+        }
         const call = findCall(event.id);
         if (!call) break;
 

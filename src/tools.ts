@@ -438,6 +438,35 @@ export function createToolRegistry(
       .describe('Shell id returned by the shell tool, e.g. "sh_1a2b3c4d".'),
   });
 
+  const updatePlanSchema = z
+    .object({
+      steps: z
+        .array(
+          z.object({
+            step: z
+              .string()
+              .min(1)
+              .max(160)
+              .describe('Short description of one step.'),
+            status: z
+              .enum(['pending', 'in_progress', 'completed'])
+              .describe('Current state of the step. Only one step may be in_progress.'),
+          }),
+        )
+        .min(1)
+        .max(12)
+        .describe('The complete plan in order. Send the full updated list every time.'),
+    })
+    .superRefine((value, ctx) => {
+      const active = value.steps.filter((item) => item.status === 'in_progress').length;
+      if (active > 1) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'Only one step can be in_progress at a time.',
+        });
+      }
+    });
+
   const outputCursors = new Map<string, number>();
 
   const shellNotFound = (id: string, sessionId?: string): string => {
@@ -450,9 +479,44 @@ export function createToolRegistry(
 
   const tools: ToolDef[] = [
     {
+      name: 'update_plan',
+      description: `Create or update a visible task plan for multi-step work. Returns a short progress summary.
+
+WHEN TO USE: tasks with 3 or more steps, multiple files, or dependent changes. Create the plan before starting work, then update it after completing each step.
+WHEN NOT TO USE: simple questions, single-file fixes, or one-step tasks.
+DO NOT USE FOR: status updates to the user; answer those directly in text.
+
+USAGE: Send the complete ordered list of 1-12 short steps every time. Use status "in_progress" for the single step you are working on now, and mark it "completed" before starting the next step. Keep one step in_progress while work remains.
+EXAMPLES:
+- Start a plan: update_plan({"steps":[{"step":"Inspect the repository","status":"in_progress"},{"step":"Implement the feature","status":"pending"},{"step":"Run tests","status":"pending"}]})
+- Advance the plan: update_plan({"steps":[{"step":"Inspect the repository","status":"completed"},{"step":"Implement the feature","status":"in_progress"},{"step":"Run tests","status":"pending"}]})`,
+      schema: updatePlanSchema,
+      example:
+        'update_plan({"steps":[{"step":"Inspect the repository","status":"in_progress"},{"step":"Run tests","status":"pending"}]})',
+      needsPermission: () => false,
+      preview: () => '',
+      run: async (args: z.infer<typeof updatePlanSchema>): Promise<ToolOutcome> => {
+        const completed = args.steps.filter((item) => item.status === 'completed').length;
+        const active = args.steps.find((item) => item.status === 'in_progress');
+        return ok(
+          `Plan updated: ${completed}/${args.steps.length} completed` +
+            (active ? `; in progress: ${active.step}` : '') +
+            '.',
+        );
+      },
+    },
+    {
       name: 'list_dir',
-      description:
-        'List files and folders in a project directory. Paths are relative to the current project; use "." for the root.',
+      description: `List files and folders in a project directory. Returns one name per line; folders end with /.
+
+WHEN TO USE: orienting in an unfamiliar project, checking whether a file or folder exists.
+WHEN NOT TO USE: reading a known file (use read_file); searching text across files (use shell with rg or grep).
+DO NOT USE FOR: reading file contents, modifying files, or running commands.
+
+USAGE: path is relative to the project root and defaults to ".".
+EXAMPLES:
+- List the project root: list_dir({"path":"."})
+- List a folder: list_dir({"path":"src"})`,
       schema: listDirSchema,
       example: 'list_dir({"path":"."})',
       needsPermission: () => false,
@@ -483,8 +547,16 @@ export function createToolRegistry(
     },
     {
       name: 'read_file',
-      description:
-        'Read a UTF-8 text file in the current project. Use a path like "src/index.ts". Output is truncated to 20,000 characters.',
+      description: `Read a UTF-8 text file from the project. Returns the file content; output is truncated after 20,000 characters with a visible notice.
+
+WHEN TO USE: viewing a file before editing it, checking configuration or source code, reading a file path named by the user.
+WHEN NOT TO USE: listing directories (use list_dir); searching across many files (use shell with rg or grep).
+DO NOT USE FOR: writing or editing files, running commands, or guessing file contents.
+
+USAGE: path is relative to the project root, e.g. "src/index.ts". Read a file before using edit_file on it or overwriting it.
+EXAMPLES:
+- Read a source file: read_file({"path":"src/index.ts"})
+- Read a config: read_file({"path":"package.json"})`,
       schema: readFileSchema,
       example: 'read_file({"path":"hello.ts"})',
       needsPermission: () => false,
@@ -509,8 +581,16 @@ export function createToolRegistry(
     },
     {
       name: 'write_file',
-      description:
-        'Create a new UTF-8 text file in the current project, or overwrite an existing file only for an intentional full rewrite. Use edit_file for small changes to existing files. Use a path like "src/index.ts" and provide the complete file content.',
+      description: `Create a new UTF-8 text file in the project, or intentionally replace an entire existing file. Returns a confirmation with character and line counts.
+
+WHEN TO USE: creating a new file, or deliberately replacing an existing file whose full new content you already know.
+WHEN NOT TO USE: making a small change to an existing file (use edit_file); fixing a build or test error in a file you already wrote (read it, then use edit_file).
+DO NOT USE FOR: small edits, repeated identical rewrites, or recreating files you already wrote.
+
+USAGE: path is relative to the project root. content is the complete final file content. If a build or test fails after writing a file, use read_file and edit_file to fix it instead of writing the same content again.
+EXAMPLES:
+- Create a file: write_file({"path":"notes.txt","content":"hello\\n"})
+- Create nested source: write_file({"path":"src/main.ts","content":"export const ok = true;\\n"})`,
       schema: writeFileSchema,
       example: 'write_file({"path":"hello.ts","content":"console.log(\'hello\')\\n"})',
       needsPermission: () => true,
@@ -533,8 +613,16 @@ export function createToolRegistry(
     },
     {
       name: 'edit_file',
-      description:
-        'Replace an exact piece of text in a file in the current project. Use a path like "src/index.ts". old must match exactly once; read the file before editing.',
+      description: `Replace one exact piece of text in an existing UTF-8 file. Returns a confirmation or an exact-match error.
+
+WHEN TO USE: fixing compile/test errors, changing a small part of an existing file, updating text you have read or just wrote.
+WHEN NOT TO USE: creating a new file (use write_file); replacing a whole file intentionally (use write_file).
+DO NOT USE FOR: blind full-file rewrites, editing files before reading them, or guessing the current content.
+
+USAGE: path is relative to the project root. old must match exactly once, including whitespace and indentation; include surrounding context when needed. new is the replacement text. Read the file again if it changed outside your last edit.
+EXAMPLES:
+- Update a line: edit_file({"path":"src/main.ts","old":"const port = 3000;","new":"const port = 8080;"})
+- Fix an import: edit_file({"path":"cmd/main.go","old":"import \\"fmt\\"","new":"import (\\n\\t\\"fmt\\"\\n)"})`,
       schema: editFileSchema,
       example:
         'edit_file({"path":"hello.ts","old":"console.log(\'hello\')","new":"console.log(\'hello\', name)"})',
@@ -578,8 +666,16 @@ export function createToolRegistry(
     },
     {
       name: 'delete_path',
-      description:
-        'Permanently delete a file or a directory and everything inside it from the current project. Use a relative path like "old-folder" or "hello.ts".',
+      description: `Permanently delete a file or directory tree from the project. Returns a confirmation.
+
+WHEN TO USE: removing files or folders the user asked to delete, or cleaning up obsolete files you created.
+WHEN NOT TO USE: undoing a mistake in an existing file (use edit_file or write_file).
+DO NOT USE FOR: deleting the project root, paths outside the project, or unrelated files.
+
+USAGE: path is relative to the project root. Directories are deleted recursively and cannot be recovered.
+EXAMPLES:
+- Delete a file: delete_path({"path":"hello.ts"})
+- Delete a folder: delete_path({"path":"tmp"})`,
       schema: deletePathSchema,
       example: 'delete_path({"path":"old-folder"})',
       needsPermission: () => true,
@@ -624,8 +720,17 @@ export function createToolRegistry(
     },
     {
       name: 'shell',
-      description:
-        "Run a command in the project folder (installs, tests, builds, dev servers). If it is still running after yield_ms you get status 'running' and a shell id: read more with shell_output or end it with shell_stop. For servers, pass ready: {port} when you know the port. Do not use &, nohup, disown or setsid; backgrounding is automatic. When ready is supplied, ready.timeout_ms is the wait (default 30000, max 120000) and yield_ms is ignored; yield_ms applies only when ready is omitted.",
+      description: `Run a shell command in the project root. Returns status, exit_code, and output; long-running commands may return status "running" with a shell_id.
+
+WHEN TO USE: running tests, builds, linters, git commands, scripts, or installing dependencies when the task requires it.
+WHEN NOT TO USE: reading a known file (use read_file); listing a directory (use list_dir); editing files (use edit_file or write_file).
+DO NOT USE FOR: manual backgrounding with &, nohup, disown, or setsid; bypassing permissions or reading/writing files that dedicated tools should handle.
+
+USAGE: commands start in the project root. yield_ms defaults to 10s. If a command is still running, read more with shell_output or stop it with shell_stop. For servers, pass ready: {"port": 3000} when you know the port; ready.timeout_ms defaults to 30s and yield_ms is ignored. Never claim a command succeeded unless its result shows success.
+EXAMPLES:
+- Run tests: shell({"command":"npm test"})
+- Build Go code: shell({"command":"go build ./..."})
+- Start a dev server: shell({"command":"npm run dev","ready":{"port":3000}})`,
       schema: shellSchema,
       example: 'shell({"command":"npm test"})',
       needsPermission: () => true,
@@ -845,8 +950,16 @@ export function createToolRegistry(
     },
     {
       name: 'shell_output',
-      description:
-        'Read output you have not seen yet from a running or finished shell. wait_ms (max 30000) waits for new output or for the process to exit.',
+      description: `Read new output from a running or finished shell started with the shell tool.
+
+WHEN TO USE: checking logs or progress of a running shell, or reading more output after a status "running" result.
+WHEN NOT TO USE: starting a command (use shell); stopping a command (use shell_stop).
+DO NOT USE FOR: reading files (use read_file) or starting new commands.
+
+USAGE: id is the shell_id returned by shell. wait_ms waits up to 30000ms for new output or process exit. Only unseen output is returned.
+EXAMPLES:
+- Check now: shell_output({"id":"sh_1a2b3c4d"})
+- Wait briefly for output: shell_output({"id":"sh_1a2b3c4d","wait_ms":5000})`,
       schema: shellOutputSchema,
       example: 'shell_output({"id":"sh_1a2b3c4d"})',
       needsPermission: () => false,
@@ -878,7 +991,15 @@ export function createToolRegistry(
     },
     {
       name: 'shell_stop',
-      description: 'Stop a shell you started.',
+      description: `Stop a shell started with the shell tool and return its final status and recent output.
+
+WHEN TO USE: ending a dev server or long-running command you no longer need.
+WHEN NOT TO USE: reading output from a shell that should keep running (use shell_output).
+DO NOT USE FOR: stopping processes you did not start with this tool.
+
+USAGE: id is the shell_id returned by shell. The process is stopped and the tool reports whether it is still running.
+EXAMPLES:
+- Stop a server: shell_stop({"id":"sh_1a2b3c4d"})`,
       schema: shellStopSchema,
       example: 'shell_stop({"id":"sh_1a2b3c4d"})',
       needsPermission: () => false,

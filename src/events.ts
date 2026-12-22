@@ -1,5 +1,20 @@
 export type PermissionDecision = 'allow_once' | 'allow_always' | 'deny';
 
+export type PlanStepStatus = 'pending' | 'in_progress' | 'completed';
+
+export interface PlanStep {
+  step: string;
+  status: PlanStepStatus;
+}
+
+/** User-visible plan created or updated by the model's update_plan tool. */
+export interface PlanEvent {
+  type: 'plan';
+  /** Tool call id that produced this plan update. */
+  id: string;
+  steps: PlanStep[];
+}
+
 export interface UserMessageEvent {
   type: 'user_message';
   text: string;
@@ -80,6 +95,7 @@ export type AgentEvent =
   | UserMessageEvent
   | AssistantTextEvent
   | AssistantDeltaEvent
+  | PlanEvent
   | ToolStartEvent
   | PermissionRequestEvent
   | ToolResultEvent

@@ -9,8 +9,9 @@ In plain terms: you tell Chief what you want, it reads the project, proposes cha
 - **Chat in the browser or terminal.** The web UI supports streaming replies, a Stop button while the model is writing, model selection, a token counter, and an optional "thinking" mode for models that support it.
 - **Work in any project folder.** Each chat is tied to one project folder. Before a chat starts, you pick a folder from your recent projects or use a native folder picker (macOS) to add a new one.
 - **Keep a chat history.** Sessions are stored in a local SQLite database. You can switch between chats, start new ones, and delete old ones from the sidebar. New chats show a placeholder until Chief generates a short title in the background after the first reply. Chief keeps the model loaded for 30 minutes between requests, so follow-up questions skip model reload delays.
-- **Get replies quickly.** Streamed text is batched before rendering, older messages are not redrawn as new text arrives, and code blocks are syntax-highlighted once a reply finishes streaming. Chief uses a stable system prompt to support Ollama's prompt cache.
+- **Get replies quickly.** Streamed text is batched before rendering, older messages are not redrawn as new text arrives, and code blocks are syntax-highlighted once a reply finishes streaming. The base system prompt and tool definitions stay consistent to support Ollama's prompt cache.
 - **Browse your project files.** A side panel shows the project's file tree, lets you preview files with syntax highlighting, refresh the listing, and attach files to your message with the paperclip button or by typing `@`. Slash commands like `/new`, `/think`, and `/files` are built into the composer.
+- **Plan multi-step work.** For larger tasks the model can call `update_plan` to keep a short task list with one step in progress at a time. The plan appears as a card in the transcript, updates in place as work progresses, and is included in the system prompt so the model stays on track.
 - **Make safe, visible edits.** `write_file`, `edit_file`, and `delete_path` require your approval. File tools are locked inside the chosen project folder, so paths with `../` or absolute paths outside the project are rejected. Changes are shown as syntax-highlighted code and diffs.
 - **Run commands and dev servers.** The shell tools can run one-off commands and long-running processes such as dev servers. Running shells appear in a floating chip above the composer; clicking it opens a popover with live logs, uptime, a Stop button, and an Open button for localhost URLs. When a shell stops or crashes, a notice appears under the reply.
 - **Ask before acting.** Every permission prompt offers three choices: allow once, always allow that tool for this session, or deny. If you deny, the model is told `"User denied this action."` and can try another approach. `list_dir`, `read_file`, `shell_output`, and `shell_stop` never need approval.
@@ -79,7 +80,7 @@ npm start            # serves the API and built UI on http://127.0.0.1:8787
 
 1. **Start a chat.** Click **New chat** or use `/new` in the composer. From the project selector under the composer, choose a recent project or add a new folder.
 2. **Ask for something.** Type your message, attach project files with the paperclip or `@` mentions, and send it. The reply streams in as it is generated; the square button stops generation if you change your mind.
-3. **Review tool calls.** Each tool call can be expanded to show its input and result. File edits show highlighted diffs, and shell calls show the `$` command, a status badge (`Exited 0`, `Failed (code N)`, `Running`, or `Stopped`), and a scrollable output tail. A past result that says `Running` updates to `No longer running` if that shell no longer exists (for example after a server restart).
+3. **Review the plan and tool calls.** A plan card shows completed, in-progress, and pending steps for multi-step tasks. Each tool call can be expanded to show its input and result. File edits show highlighted diffs, and shell calls show the `$` command, a status badge (`Exited 0`, `Failed (code N)`, `Running`, or `Stopped`), and a scrollable output tail. A past result that says `Running` updates to `No longer running` if that shell no longer exists (for example after a server restart).
 4. **Approve or deny changes.** A permission card appears for actions that need approval. "Always allow" lasts for the current session only.
 5. **Watch running shells.** While any shell is running — or a crashed shell has not been dismissed — a chip floats above the composer. The popover shows each shell's command, status dot, uptime, last 20 log lines (auto-scrolled), and a Stop button. Servers that print a `http://localhost` address get an Open button. Crashed shells stay listed as `Exited (code N)` until you dismiss them.
 6. **Manage chats.** The sidebar lists recent sessions; the session menu lets you delete a chat after confirming. Deleting a chat also stops any shells that chat started.
@@ -102,10 +103,12 @@ The `shell` tool runs commands with `/bin/sh -c` from the project folder. It is 
 
 - `read_file` stops after 20,000 characters.
 - `edit_file` requires the old text to match exactly once; otherwise the model is told to read the file again.
+- `update_plan` accepts 1–12 steps and rejects plans with more than one `in_progress` step.
+- Before changing a project, Chief detects its real verification commands (`go test`, `go build`, `npm run typecheck`, `npm test`, `npm run build`, and similar scripts) and tells the model to run them and report exact results instead of claiming unverified success.
 - Invalid tool arguments produce a readable error that includes a valid example call.
 - Three identical tool calls in a row stop the run with a loop error.
 - The agent continues until it answers, is stopped, encounters an error, repeats the same tool call three times, or reaches a 50-iteration safety limit.
-- Selecting a project sets the working directory for tools. Chief reads project files on demand and includes explicitly attached files. System instructions and tool definitions stay stable across requests.
+- Selecting a project sets the working directory for tools. Chief reads project files on demand and includes explicitly attached files. The base instructions and tool definitions stay consistent across requests; only the current plan and detected verification commands are refreshed.
 
 ## Environment variables
 

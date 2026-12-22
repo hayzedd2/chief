@@ -285,6 +285,78 @@ describe('groupEvents', () => {
     expect(items[2]).toMatchObject({ type: 'assistant', text: 'Done.' });
   });
 
+  it('renders a visible plan card and hides update_plan from tool groups', () => {
+    const events: UiEvent[] = [
+      { type: 'user_message', text: 'Build the CLI' },
+      start('p1', 'update_plan', {
+        steps: [
+          { step: 'Inspect repo', status: 'in_progress' },
+          { step: 'Implement CLI', status: 'pending' },
+        ],
+      }),
+      result('p1', true, 'Plan updated: 0/2 completed; in progress: Inspect repo.'),
+      {
+        type: 'plan',
+        id: 'p1',
+        steps: [
+          { step: 'Inspect repo', status: 'in_progress' },
+          { step: 'Implement CLI', status: 'pending' },
+        ],
+      },
+      start('r1', 'read_file', { path: 'README.md' }),
+      result('r1', true, 'hello'),
+      start('p2', 'update_plan', {
+        steps: [
+          { step: 'Inspect repo', status: 'completed' },
+          { step: 'Implement CLI', status: 'in_progress' },
+        ],
+      }),
+      result('p2', true, 'Plan updated: 1/2 completed; in progress: Implement CLI.'),
+      {
+        type: 'plan',
+        id: 'p2',
+        steps: [
+          { step: 'Inspect repo', status: 'completed' },
+          { step: 'Implement CLI', status: 'in_progress' },
+        ],
+      },
+    ];
+
+    const items = groupEvents(events);
+    expect(items.map((item) => item.type)).toEqual(['user', 'plan', 'toolGroup']);
+    expect(items[1]).toMatchObject({
+      type: 'plan',
+      steps: [
+        { step: 'Inspect repo', status: 'completed' },
+        { step: 'Implement CLI', status: 'in_progress' },
+      ],
+    });
+    const group = items[2] as ToolGroupDisplayItem;
+    expect(group.calls.map((call) => call.name)).toEqual(['read_file']);
+  });
+
+  it('starts a new plan card after the next user message', () => {
+    const items = groupEvents([
+      { type: 'user_message', text: 'First' },
+      { type: 'plan', id: 'p1', steps: [{ step: 'One', status: 'completed' }] },
+      { type: 'assistant_text', text: 'Done.' },
+      { type: 'user_message', text: 'Second' },
+      { type: 'plan', id: 'p2', steps: [{ step: 'Two', status: 'in_progress' }] },
+    ]);
+
+    expect(items.map((item) => item.type)).toEqual([
+      'user',
+      'plan',
+      'assistant',
+      'user',
+      'plan',
+    ]);
+    expect(items.filter((item) => item.type === 'plan')).toMatchObject([
+      { id: 'plan-p1', steps: [{ step: 'One', status: 'completed' }] },
+      { id: 'plan-p2', steps: [{ step: 'Two', status: 'in_progress' }] },
+    ]);
+  });
+
   it('ignores results for unknown calls and preserves item order for other events', () => {
     const events: UiEvent[] = [
       { type: 'user_message', text: 'Hello' },
@@ -353,6 +425,7 @@ describe('groupLabel and toolDisplayName', () => {
     expect(toolDisplayName('edit_file')).toBe('Edit');
     expect(toolDisplayName('delete_path')).toBe('Delete');
     expect(toolDisplayName('shell')).toBe('Shell');
+    expect(toolDisplayName('update_plan')).toBe('Plan');
     expect(toolDisplayName('web_fetch')).toBe('Web fetch');
     expect(toolDisplayName('')).toBe('Tool');
     expect(groupLabel([call('1', 'web_fetch')])).toBe('Used 1 Web fetch');

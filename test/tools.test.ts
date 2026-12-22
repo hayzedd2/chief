@@ -82,8 +82,9 @@ afterEach(async () => {
 });
 
 describe('tool registry', () => {
-  it('exposes the eight tools, permission flags, and Ollama tool schemas', () => {
+  it('exposes the nine tools, permission flags, and Ollama tool schemas', () => {
     expect(tools.names()).toEqual([
+      'update_plan',
       'list_dir',
       'read_file',
       'write_file',
@@ -93,6 +94,7 @@ describe('tool registry', () => {
       'shell_output',
       'shell_stop',
     ]);
+    expect(tools.get('update_plan')?.needsPermission({})).toBe(false);
     expect(tools.get('list_dir')?.needsPermission({ path: '.' })).toBe(false);
     expect(tools.get('read_file')?.needsPermission({ path: 'a.ts' })).toBe(false);
     expect(tools.get('write_file')?.needsPermission({ path: 'a.ts', content: 'x' })).toBe(true);
@@ -112,6 +114,48 @@ describe('tool registry', () => {
     expect(shell?.function.parameters?.properties).toHaveProperty('command');
     const shellStop = definitions.find((tool) => tool.function.name === 'shell_stop');
     expect(shellStop?.function.parameters?.properties).toHaveProperty('id');
+  });
+});
+
+describe('update_plan', () => {
+  it('accepts a full plan and reports progress', async () => {
+    const result = await tools.execute('update_plan', {
+      steps: [
+        { step: 'Inspect repository', status: 'completed' },
+        { step: 'Implement tool', status: 'in_progress' },
+        { step: 'Run tests', status: 'pending' },
+      ],
+    });
+    expect(result).toEqual({
+      ok: true,
+      output: 'Plan updated: 1/3 completed; in progress: Implement tool.',
+    });
+
+    const finished = await tools.execute('update_plan', {
+      steps: [
+        { step: 'Inspect repository', status: 'completed' },
+        { step: 'Implement tool', status: 'completed' },
+      ],
+    });
+    expect(finished).toEqual({
+      ok: true,
+      output: 'Plan updated: 2/2 completed.',
+    });
+  });
+
+  it('rejects plans with more than one in_progress step or no steps', async () => {
+    const twoActive = await tools.execute('update_plan', {
+      steps: [
+        { step: 'One', status: 'in_progress' },
+        { step: 'Two', status: 'in_progress' },
+      ],
+    });
+    expect(twoActive.ok).toBe(false);
+    expect(twoActive.output).toContain('Only one step can be in_progress at a time');
+
+    const empty = await tools.execute('update_plan', { steps: [] });
+    expect(empty.ok).toBe(false);
+    expect(empty.output).toContain('Invalid arguments for update_plan');
   });
 });
 

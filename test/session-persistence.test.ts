@@ -197,6 +197,42 @@ describe('Agent session persistence', () => {
     expect(rows[3]!.content).toContain('hello.ts');
   });
 
+  it('persists visible plan updates in order with their tool results', async () => {
+    const session = db.createSession('Plan persistence');
+    const steps = [
+      { step: 'Inspect repository', status: 'in_progress' as const },
+      { step: 'Run tests', status: 'pending' as const },
+    ];
+    const client = new FakeClient([
+      { tool_calls: [{ name: 'update_plan', arguments: { steps } }] },
+      { content: 'Plan created.' },
+    ]);
+    const agent = makeAgent(client);
+    const { liveEvents, yielded } = await collectSession(
+      agent,
+      session.id,
+      'Work through the task',
+    );
+
+    const storedEvents = db.listEvents(session.id);
+    expect(storedEvents.map((event) => event.type)).toEqual([
+      'user_message',
+      'tool_start',
+      'tool_result',
+      'plan',
+      'assistant_text',
+      'done',
+    ]);
+    expect(storedEvents).toEqual(yielded);
+    expect(storedEvents[3]).toMatchObject({ type: 'plan', steps });
+    expect(groupEvents(storedEvents)).toEqual(groupEvents(liveEvents));
+    expect(groupEvents(storedEvents).map((item) => item.type)).toEqual([
+      'user',
+      'plan',
+      'assistant',
+    ]);
+  });
+
   it('resumes earlier turns, tool calls, and tool results after a DB reopen', async () => {
     const session = db.createSession('Resume');
     const firstClient = new FakeClient([

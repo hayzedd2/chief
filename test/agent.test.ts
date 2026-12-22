@@ -186,6 +186,7 @@ describe('Agent configuration', () => {
     expect(request.think).toBe(false);
     expect(request.stream).toBe(true);
     expect(request.tools?.map((tool) => tool.function.name)).toEqual([
+      'update_plan',
       'list_dir',
       'read_file',
       'write_file',
@@ -311,13 +312,73 @@ describe('Agent tool loop', () => {
         { role: 'assistant', content: 'Done.' },
       ],
     })) {}
-    expect(client.requests[0]?.tools).toHaveLength(8);
+    expect(client.requests[0]?.tools).toHaveLength(9);
     expect(client.requests[0]?.messages).toEqual([
       { role: 'system', content: buildSystemPrompt() },
       { role: 'user', content: 'Inspect secret-project.ts' },
       { role: 'assistant', content: 'Done.' },
       { role: 'user', content: 'hi there!' },
     ]);
+  });
+
+  it('emits a visible plan event and keeps the current plan in the system prompt', async () => {
+    const steps = [
+      { step: 'Inspect the repository', status: 'in_progress' as const },
+      { step: 'Build the CLI', status: 'pending' as const },
+    ];
+    const { agent, client } = makeAgent([
+      { tool_calls: [{ name: 'update_plan', arguments: { steps } }] },
+      { content: 'Planned.' },
+    ]);
+
+    const events = await collect(agent, 'Build a CLI');
+    expect(events.map((event) => event.type)).toEqual([
+      'user_message',
+      'tool_start',
+      'tool_result',
+      'plan',
+      'assistant_text',
+      'done',
+    ]);
+    const planEvent = events.find((event) => event.type === 'plan');
+    expect(planEvent).toMatchObject({ type: 'plan', steps });
+    const result = events.find((event) => event.type === 'tool_result');
+    expect(result).toMatchObject({
+      type: 'tool_result',
+      ok: true,
+      output: 'Plan updated: 0/2 completed; in progress: Inspect the repository.',
+    });
+
+    expect(client.requests).toHaveLength(2);
+    const secondSystem = client.requests[1]!.messages![0]!;
+    expect(secondSystem.role).toBe('system');
+    expect(secondSystem.content).toContain('# Current Plan');
+    expect(secondSystem.content).toContain('1. [in_progress] Inspect the repository');
+    expect(secondSystem.content).toContain('2. [pending] Build the CLI');
+  });
+
+  it('adds discovered project verification gates to the system prompt', async () => {
+    await writeFile(path.join(workspace, 'go.mod'), 'module example.com/demo\n\ngo 1.22\n');
+    await writeFile(
+      path.join(workspace, 'package.json'),
+      JSON.stringify({
+        scripts: {
+          typecheck: 'tsc --noEmit',
+          lint: 'eslint .',
+          test: 'vitest run',
+          build: 'vite build',
+        },
+      }),
+    );
+    const { agent, client } = makeAgent([{ content: 'ok' }]);
+    await collect(agent, 'Verify the project');
+    const prompt = client.requests[0]!.messages![0]!.content;
+    expect(prompt).toContain('go test ./...');
+    expect(prompt).toContain('go build ./...');
+    expect(prompt).toContain('npm run typecheck');
+    expect(prompt).toContain('npm run lint');
+    expect(prompt).toContain('npm test');
+    expect(prompt).toContain('npm run build');
   });
 
   it('keeps tools available for implicit project tasks', async () => {

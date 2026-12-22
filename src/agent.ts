@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Ollama } from 'ollama';
 import type { ChatRequest, ChatResponse, Message, ToolCall } from 'ollama';
-import type { AgentEvent, UiEvent } from './events.js';
+import type { AgentEvent, PlanEvent, PlanStep, UiEvent } from './events.js';
 import { INTERRUPTED_TOOL_OUTPUT } from './events.js';
 import type { StepEntries, StoredMessage } from './db.js';
 import { PermissionManager } from './permissions.js';
@@ -12,6 +12,10 @@ import { defaultProjectRoot } from './project.js';
 import type { ShellManager } from './shells.js';
 import { logModelRequest, startDebugActivity, type DebugLog } from './debug.js';
 import { compactModelContext, estimateTokens, explicitlyWithoutTools } from './modelContext.js';
+import { buildSystemPrompt } from './system.js';
+import { discoverVerificationCommands } from './verification.js';
+
+export { buildSystemPrompt, type PromptContext } from './system.js';
 import {
   createToolRegistry,
   type ToolDef,
@@ -29,22 +33,6 @@ export function sharedModelOptions() {
   return { num_ctx: NUM_CTX, temperature: TEMPERATURE };
 }
 export const DENIED_MESSAGE = 'User denied this action.';
-
-/** Project contents are discovered through tools when the task needs them. */
-export function buildSystemPrompt(): string {
-  return [
-    'You are Chief, a helpful coding agent.',
-    'Answer general questions directly. For project tasks, inspect relevant files with tools before making assumptions.',
-    'Tool paths are relative to the project root: use "src/index.ts" or "." for the root.',
-    'Follow existing conventions, read files before editing them, and make small complete edits. Prefer edit_file for changes to existing files; use write_file for new files or intentional full rewrites.',
-    'Do not recreate files you already wrote or repeat tool calls that already succeeded. Build on the tool results you already have.',
-    'Use the shell tool to run commands such as tests, builds, git, or dev servers when needed. Commands start in the project root and require user permission. If a command is still running after yield_ms you get status "running" and a shell id: read more with shell_output or stop it with shell_stop. For servers, pass ready: { port } when you know the port, and report the URL or status from the output without waiting for the process to exit. Never use &, nohup, disown, or setsid; backgrounding is automatic. Never claim a command succeeded unless its tool result says it did.',
-    'Use the tools to inspect, change, or delete files; never claim an action succeeded unless its tool result says it did.',
-    'If a tool result says "User denied this action.", say the action was not performed because permission was denied.',
-    'If a tool reports an error, explain it briefly and fix it if needed.',
-    'When the task is complete, stop calling tools and give a concise summary of what you did and how you verified it.',
-  ].join('\n');
-}
 
 export type ChatStream = AsyncIterable<ChatResponse> & { abort?: () => void };
 type ModelResponse = ChatResponse & { prompt_eval_cached_count?: number };
@@ -198,7 +186,15 @@ export class Agent {
     const displayPrompt = runOptions.displayPrompt ?? prompt;
     let hadStoredMessages = false;
 
-    const systemPrompt = buildSystemPrompt();
+    const verificationCommands = await discoverVerificationCommands(this.projectRoot).catch(() => []);
+    let currentPlan: PlanStep[] | undefined;
+    const buildPrompt = (): string =>
+      buildSystemPrompt({
+        ...(currentPlan ? { plan: currentPlan } : {}),
+        verificationCommands,
+        toolNames: this.tools.names(),
+      });
+    const systemPrompt = buildPrompt();
 
     let messages: Message[];
     if (session) {
@@ -280,6 +276,12 @@ export class Agent {
           () => ({ chunks, contentChars, thinkingChars }),
         );
         try {
+          const liveSystemPrompt = buildPrompt();
+          if (messages[0]?.role === 'system') {
+            messages[0] = { role: 'system', content: liveSystemPrompt };
+          } else {
+            messages.unshift({ role: 'system', content: liveSystemPrompt });
+          }
           const context = compactModelContext(messages, toolSchemaTokens);
           runOptions.debug?.('model.context', {
             iteration: iteration + 1,
@@ -623,6 +625,12 @@ export class Agent {
           }
 
           const resultEvent: AgentEvent = { type: 'tool_result', id, ok: outcome.ok, output: outcome.output };
+          let planEvent: PlanEvent | undefined;
+          if (name === 'update_plan' && outcome.ok && validation.ok) {
+            const steps = (validation.args as { steps: PlanStep[] }).steps;
+            currentPlan = steps;
+            planEvent = { type: 'plan', id, steps };
+          }
           const toolMessage: Message = {
             role: 'tool',
             tool_name: name,
@@ -630,10 +638,11 @@ export class Agent {
           };
           messages.push(toolMessage);
           persist({
-            events: [resultEvent],
+            events: planEvent ? [resultEvent, planEvent] : [resultEvent],
             messages: [toStoredMessage(toolMessage)],
           });
           yield resultEvent;
+          if (planEvent) yield planEvent;
         }
       }
 
