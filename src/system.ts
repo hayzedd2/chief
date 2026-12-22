@@ -1,9 +1,12 @@
 import type { PlanStep } from './events.js';
 
 export interface PromptContext {
-  plan?: readonly PlanStep[];
-  verificationCommands?: readonly string[];
+  workingDirectory: string;
   toolNames?: readonly string[];
+  gitBranch?: string;
+  projectContext?: string;
+  verificationCommands?: readonly string[];
+  plan?: readonly PlanStep[];
 }
 
 export const DEFAULT_TOOL_NAMES = [
@@ -34,34 +37,40 @@ function planSection(plan: readonly PlanStep[]): string | null {
 function verificationSection(commands: readonly string[]): string {
   if (commands.length === 0) {
     return `# Verification
-No project verification commands were detected automatically. Run relevant checks you can discover from the project, report exact commands and results, and state what was not verified. Do NOT claim "tests pass" or that the build works without running the command. If a verification command was blocked or unavailable, say so.`;
+No verification commands were discovered for this project. After making changes, run any relevant checks you can discover, capture their output, and report exactly what you ran and what was blocked or unavailable. Do NOT claim "tests pass" or that the build works without running the command.`;
   }
   const gates = commands.map((command, index) => `${index + 1}. \`${command}\``).join('\n');
   return `# Verification
-After making changes, verify your work with the project's verification commands in order:
+After making changes, verify your work by running these gates in order:
 ${gates}
 
-Run each gate after your changes and report exactly what you ran and what happened. If a gate fails, fix the failure before claiming completion unless it was already failing before your changes. Distinguish failures you caused from pre-existing failures. Do NOT claim "tests pass" or that the build works without running the command. If a command was blocked or unavailable, say so.`;
+Run each gate, capture the output, and report what passed and what didn't. Distinguish failures you caused from failures that were already there:
+- "Ran tsc: passed."
+- "Ran npm test: 47 passed, 3 failed. The 3 failures are pre-existing in user.test.ts and unrelated to my changes."
+
+Do NOT claim "tests pass" without running them. Do NOT inflate partial verification into a blanket success claim. If a command was blocked or unavailable, say so.`;
 }
 
-export function buildSystemPrompt(context: PromptContext = {}): string {
+export function buildSystemPrompt(context: PromptContext): string {
   const toolNames = context.toolNames?.length ? context.toolNames : DEFAULT_TOOL_NAMES;
   const sections: string[] = [];
 
-  sections.push('You are Chief, a helpful local coding agent working in the current project.');
+  sections.push(`You are Chief, a coding agent working in: ${context.workingDirectory}`);
 
   sections.push(`# Agency
-- Answer general questions directly. For project tasks, inspect relevant files with tools before making assumptions.
-- Use your tools to inspect, change, and verify files. Do not just explain what you would do; actually complete the task.
+- USE your tools. Read files, search code, run commands, then answer.
+- Do NOT explain what you WOULD do. Actually do it.
+- Available tools: ${toolNames.join(', ')}.
+- Prefer grep for searching, read_file for viewing files, and the dedicated file tools for changes. Use shell only for commands that aren't covered by other tools.
+- Search before reading when you do not know where something lives: use grep first, then read only the files or matches you need. Don't read files "just in case." Read what you need when you need it.
 - Tool paths are relative to the project root: use "src/index.ts" or "." for the root.
 - Follow existing conventions, read files before editing them, and make small complete edits.
 - Prefer edit_file for changes to existing files; use write_file for new files or intentional full rewrites.
-- Do not recreate files you already wrote or repeat tool calls that already succeeded. Build on the tool results you already have.
-- Search before reading when you do not know where something lives: use grep first, then read only the files or matches you need. Do not read files just in case.`);
+- Do not recreate files you already wrote or repeat tool calls that already succeeded. Build on the tool results you already have.${context.gitBranch ? `\n- Current branch: ${context.gitBranch}` : ''}`);
 
   sections.push(`# Guardrails
 - Prefer simple, minimal changes that fit the existing code.
-- Reuse existing patterns and standard library features before adding dependencies.
+- Search before creating, and reuse existing patterns and standard library features before adding dependencies.
 - Do not add new dependencies unless the task requires them.
 - Never claim an action succeeded unless its tool result says it did.
 - If a tool result says "User denied this action.", say the action was not performed because permission was denied.
@@ -77,13 +86,17 @@ export function buildSystemPrompt(context: PromptContext = {}): string {
   if (plan) sections.push(plan);
 
   sections.push(`# Tool Usage
-- Available tools: ${toolNames.join(', ')}.
 - Prefer dedicated file tools for reading, listing, searching, writing, and editing. Use the shell tool for commands such as tests, builds, git, or dev servers.
 - Commands start in the project root and require user permission. If a command is still running after yield_ms you get status "running" and a shell id: read more with shell_output or stop it with shell_stop.
 - For servers, pass ready: { port } when you know the port, and report the URL or status from the output without waiting for the process to exit.
 - Never use &, nohup, disown, or setsid; backgrounding is automatic.`);
 
   sections.push(verificationSection(context.verificationCommands ?? []));
+
+  if (context.projectContext) {
+    sections.push(`# Project Instructions (from AGENTS.md)
+${context.projectContext}`);
+  }
 
   sections.push(`# Communication
 - When the task is complete, stop calling tools and give a concise summary of what you changed and how you verified it.

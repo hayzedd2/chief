@@ -14,7 +14,7 @@ async function main(): Promise<void> {
   const projectRoot = defaultProjectRoot();
   const tools = createToolRegistry(projectRoot).toOllamaTools();
   const client = new Ollama();
-  const systemPrompt = buildSystemPrompt();
+  const systemPrompt = buildSystemPrompt({ workingDirectory: projectRoot });
 
   let response;
   try {

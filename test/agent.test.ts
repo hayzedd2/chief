@@ -200,12 +200,15 @@ describe('Agent configuration', () => {
 
     const messages = request.messages!;
     expect(messages[0]?.role).toBe('system');
-    expect(messages[0]?.content).not.toContain(workspace);
+    expect(messages[0]?.content).toContain(workspace);
     expect(messages[0]?.content).not.toContain('hello.ts');
-    expect(messages[0]?.content).not.toContain('./workspace');
     expect(messages[1]).toEqual({ role: 'user', content: 'Do the thing' });
-    expect(buildSystemPrompt()).toContain('relative to the project root');
-    expect(buildSystemPrompt()).toContain('Do not recreate files you already wrote');
+    const prompt = buildSystemPrompt({ workingDirectory: workspace });
+    expect(prompt).toContain('relative to the project root');
+    expect(prompt).toContain('Do not recreate files you already wrote');
+    expect(prompt).toContain('# Agency');
+    expect(prompt).toContain('# Guardrails');
+    expect(prompt).toContain('# Verification');
     expect(MAX_ITERATIONS).toBe(50);
   });
 
@@ -315,7 +318,7 @@ describe('Agent tool loop', () => {
     })) {}
     expect(client.requests[0]?.tools).toHaveLength(10);
     expect(client.requests[0]?.messages).toEqual([
-      { role: 'system', content: buildSystemPrompt() },
+      { role: 'system', content: buildSystemPrompt({ workingDirectory: workspace }) },
       { role: 'user', content: 'Inspect secret-project.ts' },
       { role: 'assistant', content: 'Done.' },
       { role: 'user', content: 'hi there!' },

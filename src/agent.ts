@@ -13,6 +13,7 @@ import type { ShellManager } from './shells.js';
 import { logModelRequest, startDebugActivity, type DebugLog } from './debug.js';
 import { compactModelContext, estimateTokens, explicitlyWithoutTools } from './modelContext.js';
 import { buildSystemPrompt } from './system.js';
+import { discoverGitBranch, readProjectContext } from './projectContext.js';
 import { discoverVerificationCommands } from './verification.js';
 
 export { buildSystemPrompt, type PromptContext } from './system.js';
@@ -186,10 +187,17 @@ export class Agent {
     const displayPrompt = runOptions.displayPrompt ?? prompt;
     let hadStoredMessages = false;
 
-    const verificationCommands = await discoverVerificationCommands(this.projectRoot).catch(() => []);
+    const [verificationCommands, projectContext, gitBranch] = await Promise.all([
+      discoverVerificationCommands(this.projectRoot).catch(() => []),
+      readProjectContext(this.projectRoot).catch(() => undefined),
+      discoverGitBranch(this.projectRoot).catch(() => undefined),
+    ]);
     let currentPlan: PlanStep[] | undefined;
     const buildPrompt = (): string =>
       buildSystemPrompt({
+        workingDirectory: this.projectRoot,
+        ...(gitBranch ? { gitBranch } : {}),
+        ...(projectContext ? { projectContext } : {}),
         ...(currentPlan ? { plan: currentPlan } : {}),
         verificationCommands,
         toolNames: this.tools.names(),
