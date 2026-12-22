@@ -231,6 +231,8 @@ describe('Agent configuration', () => {
       { type: 'assistant_delta', text: 'Hello ' },
       { type: 'assistant_delta', text: '**wor' },
       { type: 'assistant_delta', text: 'ld**' },
+      { type: 'thinking_delta', text: 'hidden chain' },
+      { type: 'thinking', text: 'hidden chain' },
       { type: 'assistant_text', text: 'Hello **world**' },
       { type: 'done' },
     ]);
@@ -365,6 +367,29 @@ describe('Agent tool loop', () => {
     expect(secondSystem.content).toContain('2. [pending] Build the CLI');
   });
 
+
+  it('emits preamble assistant_text before a tool call when the model returns both together', async () => {
+    const { agent } = makeAgent([
+      {
+        content: 'Let me check that folder:',
+        tool_calls: [{ name: 'list_dir', arguments: { path: '.' } }],
+      },
+      { content: 'Done checking.' },
+    ]);
+    const events = await collect(agent, 'Check the folder');
+    expect(events.map((event) => event.type)).toEqual([
+      'user_message',
+      'assistant_text',
+      'tool_start',
+      'tool_result',
+      'assistant_text',
+      'done',
+    ]);
+    expect(events.filter((event) => event.type === 'assistant_text')).toEqual([
+      { type: 'assistant_text', text: 'Let me check that folder:' },
+      { type: 'assistant_text', text: 'Done checking.' },
+    ]);
+  });
 
   it('emits a visible question event from ask_user', async () => {
     const { agent } = makeAgent([
@@ -743,12 +768,24 @@ describe('Agent guards and session log', () => {
     ]);
 
     const events = await collect(agent, 'Think quietly');
-    expect(events).toEqual([
-      { type: 'user_message', text: 'Think quietly' },
-      { type: 'assistant_text', text: 'Final answer.' },
-      { type: 'done' },
+    expect(events.map((event) => event.type)).toEqual([
+      'user_message',
+      'thinking_delta',
+      'thinking',
+      'assistant_text',
+      'done',
     ]);
-    expect(JSON.stringify(events)).not.toContain('private reasoning');
+    expect(events.find((event) => event.type === 'assistant_text')).toEqual({
+      type: 'assistant_text',
+      text: 'Final answer.',
+    });
+    expect(events.find((event) => event.type === 'thinking')).toMatchObject({
+      type: 'thinking',
+      text: 'private reasoning that must stay hidden',
+    });
+    expect(
+      JSON.stringify(events.find((event) => event.type === 'assistant_text')),
+    ).not.toContain('private reasoning');
 
     const log = await readLog(agent);
     expect(log).toHaveLength(1);

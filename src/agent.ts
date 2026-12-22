@@ -444,6 +444,9 @@ export class Agent {
       let repeatCount = 0;
       let currentText = '';
       let currentReasoning = '';
+      let reasoningStartedAt: number | null = null;
+      let reasoningEndedAt: number | null = null;
+      let thinkingEmitted = false;
       let currentToolCalls: Array<{ id: string; name: string; args: unknown }> = [];
       let assistantPersisted = false;
       let textEmitted = false;
@@ -478,6 +481,24 @@ export class Agent {
             arguments: isRecord(call.args) ? call.args : {},
           },
         }));
+
+      const flushThinking = (endedAt = Date.now()): void => {
+        if (thinkingEmitted) return;
+        if (currentReasoning.trim() === '') return;
+        thinkingEmitted = true;
+        const durationMs =
+          reasoningStartedAt !== null
+            ? Math.max(0, (reasoningEndedAt ?? endedAt) - reasoningStartedAt)
+            : undefined;
+        emitEvent(
+          {
+            type: 'thinking',
+            text: currentReasoning,
+            ...(typeof durationMs === 'number' && durationMs > 0 ? { durationMs } : {}),
+          },
+          true,
+        );
+      };
 
       const ensureAssistantPersisted = (): void => {
         if (assistantPersisted) return;
@@ -547,6 +568,9 @@ export class Agent {
             stepStartedAt = Date.now();
             currentText = '';
             currentReasoning = '';
+            reasoningStartedAt = null;
+            reasoningEndedAt = null;
+            thinkingEmitted = false;
             currentToolCalls = [];
             assistantPersisted = false;
             textEmitted = false;
@@ -596,6 +620,9 @@ export class Agent {
           if (part.type === 'start-step') {
             currentText = '';
             currentReasoning = '';
+            reasoningStartedAt = null;
+            reasoningEndedAt = null;
+            thinkingEmitted = false;
             currentToolCalls = [];
             assistantPersisted = false;
             textEmitted = false;
@@ -604,7 +631,13 @@ export class Agent {
             continue;
           }
 
+          if (part.type === 'text-start') {
+            flushThinking();
+            continue;
+          }
+
           if (part.type === 'text-delta') {
+            flushThinking();
             if (!sawFirstOutput) {
               sawFirstOutput = true;
               runOptions.debug?.('model.first_chunk', {
@@ -624,8 +657,15 @@ export class Agent {
             continue;
           }
 
+          if (part.type === 'reasoning-start') {
+            if (reasoningStartedAt === null) reasoningStartedAt = Date.now();
+            continue;
+          }
+
           if (part.type === 'reasoning-delta') {
+            if (reasoningStartedAt === null) reasoningStartedAt = Date.now();
             currentReasoning += part.text;
+            if (part.text !== '') queue.push({ type: 'thinking_delta', text: part.text });
             if (!sawFirstOutput) {
               sawFirstOutput = true;
               runOptions.debug?.('model.first_chunk', {
@@ -640,7 +680,14 @@ export class Agent {
             continue;
           }
 
+          if (part.type === 'reasoning-end') {
+            reasoningEndedAt = Date.now();
+            flushThinking(reasoningEndedAt);
+            continue;
+          }
+
           if (part.type === 'text-end') {
+            flushThinking();
             if (!textEmitted && currentText.trim() !== '') {
               textEmitted = true;
               emitEvent({ type: 'assistant_text', text: currentText }, true);
@@ -652,6 +699,13 @@ export class Agent {
             const id = part.toolCallId;
             const name = part.toolName;
             const args = part.input;
+            flushThinking();
+            // Ollama can emit tool-call before text-end; keep the preamble
+            // text event ahead of the tool call events in that case.
+            if (!textEmitted && currentText.trim() !== '') {
+              textEmitted = true;
+              emitEvent({ type: 'assistant_text', text: currentText }, true);
+            }
             const signature = toolSignature(name, args);
             if (signature === lastSignature) repeatCount += 1;
             else {
@@ -747,6 +801,11 @@ export class Agent {
           }
 
           if (part.type === 'finish-step') {
+            flushThinking();
+            if (!textEmitted && currentText.trim() !== '') {
+              textEmitted = true;
+              emitEvent({ type: 'assistant_text', text: currentText }, true);
+            }
             ensureAssistantPersisted();
             const iteration = stepIndex;
             stepIndex += 1;

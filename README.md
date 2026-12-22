@@ -6,7 +6,7 @@ In plain terms: you tell Chief what you want, it reads the project, proposes cha
 
 ## What it can do
 
-- **Chat in the browser or terminal.** The web UI supports streaming replies, a Stop button while the model is writing, model selection, a token counter, and an optional "thinking" mode for models that support it.
+- **Chat in the browser or terminal.** The web UI supports streaming replies, a Stop button while the model is writing, model selection, a token counter, and an optional "thinking" mode for models that support it. When thinking is enabled, reasoning streams in a collapsible Thought block above the answer.
 - **Work in any project folder.** Each chat is tied to one project folder. Before a chat starts, you pick a folder from your recent projects or use a native folder picker (macOS) to add a new one.
 - **Keep a chat history.** Sessions are stored in a local SQLite database. You can switch between chats, start new ones, and delete old ones from the sidebar. New chats show a placeholder until Chief generates a short title in the background after the first reply. Chief keeps the model loaded for 30 minutes between requests, so follow-up questions skip model reload delays.
 - **Built on the Vercel AI SDK.** Chief runs its loop with AI SDK `ToolLoopAgent` and the Ollama provider, uses AI SDK tool definitions, and prunes stale tool results with `pruneMessages` before each model step.
@@ -126,7 +126,7 @@ The `shell` tool runs commands with `/bin/sh -c` from the project folder. It is 
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `OLLAMA_MODEL` | `qwen3.5:4b` | Which local Ollama model to use. |
-| `CHIEF_THINK` | off | Set to `1`, `true`, `on`, or `yes` to ask the model to think. Thinking is never shown as assistant text; it is only saved to the session log. |
+| `CHIEF_THINK` | off | Set to `1`, `true`, `on`, or `yes` to ask the model to think. Thinking streams separately in a collapsible Thought block and is never mixed into assistant text; it is also saved to the session log. |
 | `CHIEF_APPROVAL` | `interactive` | Approval policy: `interactive`, `background`, or `delegated:<comma-separated trusted tools/command prefixes>`. |
 | `CHIEF_EXPLORER_MODEL` | active model | Optional Ollama model for explorer subagents. |
 | `CHIEF_EXECUTOR_MODEL` | active model | Optional Ollama model for executor subagents. |

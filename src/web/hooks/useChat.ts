@@ -456,6 +456,8 @@ export function useChat(): ChatController {
       // per second instead of triggering a full markdown render for every token.
       let pendingDelta = '';
       let deltaTimer: number | null = null;
+      let pendingThinking = '';
+      let thinkingTimer: number | null = null;
       const flushPendingDelta = (): void => {
         if (deltaTimer !== null) {
           window.clearTimeout(deltaTimer);
@@ -480,6 +482,32 @@ export function useChat(): ChatController {
         deltaTimer = window.setTimeout(() => {
           deltaTimer = null;
           flushPendingDelta();
+        }, 33);
+      };
+      const flushPendingThinking = (): void => {
+        if (thinkingTimer !== null) {
+          window.clearTimeout(thinkingTimer);
+          thinkingTimer = null;
+        }
+        if (pendingThinking === '') return;
+        const text = pendingThinking;
+        pendingThinking = '';
+        setEvents((previous) => {
+          const last = previous[previous.length - 1];
+          if (last?.type === 'thinking_delta') {
+            const next = previous.slice();
+            next[next.length - 1] = { ...last, text: last.text + text };
+            return next;
+          }
+          return [...previous, { type: 'thinking_delta', text }];
+        });
+      };
+      const queueThinkingDelta = (text: string): void => {
+        pendingThinking += text;
+        if (thinkingTimer !== null) return;
+        thinkingTimer = window.setTimeout(() => {
+          thinkingTimer = null;
+          flushPendingThinking();
         }, 33);
       };
 
@@ -558,10 +586,17 @@ export function useChat(): ChatController {
             }
 
             receivedAny = true;
+            if (event.type === 'thinking_delta') {
+              flushPendingDelta();
+              queueThinkingDelta(event.text);
+              continue;
+            }
             if (event.type === 'assistant_delta') {
+              flushPendingThinking();
               queueDelta(event.text);
               continue;
             }
+            flushPendingThinking();
             flushPendingDelta();
 
             if (event.type === 'usage') {
@@ -616,6 +651,7 @@ export function useChat(): ChatController {
         if (buffer.trim()) {
           processLine(buffer);
         }
+        flushPendingThinking();
         flushPendingDelta();
 
         if (stoppedRef.current && !sawInterrupted) {
@@ -632,6 +668,7 @@ export function useChat(): ChatController {
 
         return true;
       } catch (cause) {
+        flushPendingThinking();
         flushPendingDelta();
         if (controller.signal.aborted || stoppedRef.current) {
           setEvents((previous) => [
@@ -654,7 +691,12 @@ export function useChat(): ChatController {
         }
         return false;
       } finally {
+        flushPendingThinking();
         flushPendingDelta();
+        if (thinkingTimer !== null) {
+          window.clearTimeout(thinkingTimer);
+          thinkingTimer = null;
+        }
         if (deltaTimer !== null) {
           window.clearTimeout(deltaTimer);
           deltaTimer = null;

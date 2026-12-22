@@ -79,6 +79,15 @@ export interface UserDisplayItem {
   text: string;
 }
 
+export interface ThinkingDisplayItem {
+  type: 'thinking';
+  id: string;
+  text: string;
+  durationMs?: number;
+  /** True while thinking_delta text is still arriving. */
+  streaming?: boolean;
+}
+
 export interface AssistantDisplayItem {
   type: 'assistant';
   id: string;
@@ -122,6 +131,7 @@ export interface DividerDisplayItem {
 
 export type DisplayItem =
   | UserDisplayItem
+  | ThinkingDisplayItem
   | AssistantDisplayItem
   | PlanDisplayItem
   | QuestionDisplayItem

@@ -287,6 +287,14 @@ class ChatClientLanguageModel implements LanguageModelV4 {
       yield { type: 'stream-start', warnings: [] };
       for await (const chunk of inner) {
         final = chunk;
+        const thinking = chunk.message?.thinking;
+        if (typeof thinking === 'string' && thinking !== '') {
+          if (!reasoningStarted) {
+            reasoningStarted = true;
+            yield { type: 'reasoning-start', id: reasoningId };
+          }
+          yield { type: 'reasoning-delta', id: reasoningId, delta: thinking };
+        }
         const delta = chunk.message?.content;
         if (typeof delta === 'string' && delta !== '') {
           const finalOnly = chunk.done === true && !textStarted;
@@ -300,14 +308,6 @@ class ChatClientLanguageModel implements LanguageModelV4 {
             delta,
             ...(finalOnly ? { providerMetadata: { ollama: { finalOnly: true } } } : {}),
           };
-        }
-        const thinking = chunk.message?.thinking;
-        if (typeof thinking === 'string' && thinking !== '') {
-          if (!reasoningStarted) {
-            reasoningStarted = true;
-            yield { type: 'reasoning-start', id: reasoningId };
-          }
-          yield { type: 'reasoning-delta', id: reasoningId, delta: thinking };
         }
         for (const rawCall of chunk.message?.tool_calls ?? []) {
           const call = normalizeToolCall(rawCall as ToolCall & { id?: string });

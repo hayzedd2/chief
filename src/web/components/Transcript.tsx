@@ -2,6 +2,7 @@ import { Check, CircleAlert, CircleX, Square } from 'lucide-react';
 import { AssistantMessage } from '@/components/AssistantMessage';
 import { PlanCard } from '@/components/PlanCard';
 import { QuestionCard } from '@/components/QuestionCard';
+import { ThinkingBlock } from '@/components/ThinkingBlock';
 import { ToolGroup } from '@/components/ToolGroup';
 import { UserMessage } from '@/components/UserMessage';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -50,6 +51,16 @@ export function Transcript({
             return (
               <div key={item.id} className={wrapperClass}>
                 <UserMessage text={item.text} />
+              </div>
+            );
+          case 'thinking':
+            return (
+              <div key={item.id} className={wrapperClass}>
+                <ThinkingBlock
+                  text={item.text}
+                  durationMs={item.durationMs}
+                  streaming={item.streaming}
+                />
               </div>
             );
           case 'assistant':

@@ -29,6 +29,17 @@ export interface UserMessageEvent {
   text: string;
 }
 
+export interface ThinkingDeltaEvent {
+  type: 'thinking_delta';
+  text: string;
+}
+
+export interface ThinkingEvent {
+  type: 'thinking';
+  text: string;
+  durationMs?: number;
+}
+
 export interface AssistantTextEvent {
   type: 'assistant_text';
   text: string;
@@ -102,6 +113,8 @@ export interface UsageEvent {
 
 export type AgentEvent =
   | UserMessageEvent
+  | ThinkingDeltaEvent
+  | ThinkingEvent
   | AssistantTextEvent
   | AssistantDeltaEvent
   | PlanEvent

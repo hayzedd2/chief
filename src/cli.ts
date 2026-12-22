@@ -96,6 +96,8 @@ async function renderEvent(agent: Agent, rl: Interface, event: AgentEvent): Prom
       console.log('\n--- Compacted ---');
       break;
     case 'usage':
+    case 'thinking':
+    case 'thinking_delta':
       break;
     case 'error':
       console.error(`\nError: ${event.message}`);

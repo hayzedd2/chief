@@ -504,3 +504,154 @@ describe('question events', () => {
     });
   });
 });
+
+describe('out-of-order assistant text and tool events', () => {
+  it('keeps one assistant message and finishes the tool when tool_start arrives before final assistant_text', () => {
+    const events: UiEvent[] = [
+      { type: 'user_message', text: 'Check server.py' },
+      { type: 'assistant_delta', text: 'Great! Found it.' },
+      start('r1', 'read_file', { path: 'proxy/server.py' }),
+      { type: 'assistant_text', text: 'Great! Found it.' },
+      result('r1', true, '1: print("hi")'),
+      {
+        type: 'usage',
+        promptTokens: 100,
+        evalTokens: 20,
+        totalTokens: 120,
+        durationMs: 7429,
+        tokensPerSecond: 14,
+      },
+    ];
+
+    const items = groupEvents(events);
+    expect(items.map((item) => item.type)).toEqual(['user', 'assistant', 'toolGroup']);
+    expect(items.filter((item) => item.type === 'assistant')).toHaveLength(1);
+    expect(items[1]).toMatchObject({
+      type: 'assistant',
+      text: 'Great! Found it.',
+      streaming: false,
+      durationMs: 7429,
+      tokensPerSecond: 14,
+    });
+    const group = items[2] as ToolGroupDisplayItem;
+    expect(group.calls[0]).toMatchObject({
+      id: 'r1',
+      status: 'success',
+      result: { ok: true },
+    });
+    expect(isGroupRunning(group)).toBe(false);
+  });
+
+  it('handles legacy stored events where tool_start precedes assistant_text without leaving the tool running', () => {
+    const events: UiEvent[] = [
+      { type: 'user_message', text: 'Check server.py' },
+      start('r1', 'read_file', { path: 'proxy/server.py' }),
+      { type: 'assistant_text', text: 'Great! Found it.' },
+      result('r1', true, '1: print("hi")'),
+      {
+        type: 'usage',
+        promptTokens: 100,
+        evalTokens: 20,
+        totalTokens: 120,
+        durationMs: 7429,
+        tokensPerSecond: 14,
+      },
+    ];
+    const items = groupEvents(events);
+    expect(items.filter((item) => item.type === 'assistant')).toHaveLength(1);
+    const group = items.find(
+      (item): item is ToolGroupDisplayItem => item.type === 'toolGroup',
+    )!;
+    expect(group.calls[0]!.status).toBe('success');
+    expect(isGroupRunning(group)).toBe(false);
+    expect(items.find((item) => item.type === 'assistant')).toMatchObject({
+      durationMs: 7429,
+      tokensPerSecond: 14,
+    });
+  });
+
+  it('applies usage after assistant_text to that message, not the next one', () => {
+    const events: UiEvent[] = [
+      { type: 'user_message', text: 'Start server' },
+      { type: 'assistant_text', text: 'Now let me start the server:' },
+      start('s1', 'shell', { command: 'python3 proxy/server.py' }),
+      result('s1', true, 'started'),
+      {
+        type: 'usage',
+        promptTokens: 10,
+        evalTokens: 2,
+        totalTokens: 12,
+        durationMs: 7400,
+        tokensPerSecond: 13.9,
+      },
+      { type: 'assistant_text', text: 'The server is running.' },
+      {
+        type: 'usage',
+        promptTokens: 10,
+        evalTokens: 2,
+        totalTokens: 12,
+        durationMs: 19200,
+        tokensPerSecond: 13.6,
+      },
+      { type: 'done' },
+    ];
+    const items = groupEvents(events);
+    const assistants = items.filter((item) => item.type === 'assistant');
+    expect(assistants).toMatchObject([
+      { text: 'Now let me start the server:', durationMs: 7400, tokensPerSecond: 13.9 },
+      { text: 'The server is running.', durationMs: 19200, tokensPerSecond: 13.6 },
+    ]);
+    const group = items.find((item) => item.type === 'toolGroup') as ToolGroupDisplayItem;
+    expect(group.calls[0]!.status).toBe('success');
+  });
+});
+
+describe('thinking events', () => {
+  it('streams thinking deltas, finalizes duration, and keeps thinking before the answer', () => {
+    const events: UiEvent[] = [
+      { type: 'user_message', text: 'Explain this' },
+      { type: 'thinking_delta', text: 'First thought. ' },
+      { type: 'thinking_delta', text: 'Second thought.' },
+      {
+        type: 'thinking',
+        text: 'First thought. Second thought.',
+        durationMs: 1234,
+      },
+      { type: 'assistant_delta', text: 'Here is the answer.' },
+      { type: 'assistant_text', text: 'Here is the answer.' },
+      { type: 'done' },
+    ];
+    const items = groupEvents(events);
+    expect(items.map((item) => item.type)).toEqual(['user', 'thinking', 'assistant']);
+    expect(items[1]).toEqual({
+      type: 'thinking',
+      id: 'thinking-1',
+      text: 'First thought. Second thought.',
+      durationMs: 1234,
+      streaming: false,
+    });
+    expect(items[2]).toMatchObject({ type: 'assistant', text: 'Here is the answer.' });
+
+    const partial = groupEvents(events.slice(0, 3));
+    expect(partial[1]).toMatchObject({
+      type: 'thinking',
+      text: 'First thought. Second thought.',
+      streaming: true,
+    });
+  });
+
+  it('supports persisted thinking events without prior deltas', () => {
+    const items = groupEvents([
+      { type: 'user_message', text: 'Hi' },
+      { type: 'thinking', text: 'A saved thought.', durationMs: 500 },
+      { type: 'assistant_text', text: 'Hello.' },
+    ]);
+    expect(items.map((item) => item.type)).toEqual(['user', 'thinking', 'assistant']);
+    expect(items[1]).toMatchObject({
+      type: 'thinking',
+      text: 'A saved thought.',
+      durationMs: 500,
+      streaming: false,
+    });
+  });
+});

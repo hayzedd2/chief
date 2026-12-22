@@ -4,6 +4,7 @@ import {
   type DisplayItem,
   type PlanDisplayItem,
   type QuestionDisplayItem,
+  type ThinkingDisplayItem,
   type ToolCall,
   type ToolGroupDisplayItem,
   type UiEvent,
@@ -85,7 +86,9 @@ export function countRunningShells(items: readonly DisplayItem[]): number {
 export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
   const items: DisplayItem[] = [];
   let current: ToolGroupDisplayItem | null = null;
+  let activeThinking: ThinkingDisplayItem | null = null;
   let activeAssistant: AssistantDisplayItem | null = null;
+  let lastAssistant: AssistantDisplayItem | null = null;
   let activePlan: PlanDisplayItem | null = null;
   let pendingMetrics: { durationMs?: number; tokensPerSecond?: number } | null = null;
   const planCallIds = new Set<string>();
@@ -95,8 +98,22 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
     current = null;
   };
 
+  const closeIdleGroup = () => {
+    if (!current || !isGroupRunning(current)) closeGroup();
+  };
+
+  const hasMetrics = (item: AssistantDisplayItem): boolean =>
+    item.durationMs !== undefined || item.tokensPerSecond !== undefined;
+
   const closeAssistant = () => {
     activeAssistant = null;
+  };
+
+  const finishThinking = () => {
+    if (activeThinking) {
+      activeThinking.streaming = false;
+      activeThinking = null;
+    }
   };
 
   const applyMetrics = (
@@ -126,7 +143,9 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
       case 'user_message':
         closeGroup();
         closeAssistant();
+        finishThinking();
         pendingMetrics = null;
+        lastAssistant = null;
         activePlan = null;
         items.push({ type: 'user', id: `user-${index}`, text: event.text });
         break;
@@ -161,8 +180,51 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
         break;
       }
 
+      case 'thinking_delta':
+        closeIdleGroup();
+        closeAssistant();
+        if (activeThinking) {
+          activeThinking.text += event.text;
+          activeThinking.streaming = true;
+        } else {
+          activeThinking = {
+            type: 'thinking',
+            id: `thinking-${index}`,
+            text: event.text,
+            streaming: true,
+          };
+          items.push(activeThinking);
+        }
+        break;
+
+      case 'thinking': {
+        closeIdleGroup();
+        closeAssistant();
+        if (activeThinking) {
+          activeThinking.text = event.text;
+          activeThinking.streaming = false;
+          if (typeof event.durationMs === 'number' && event.durationMs > 0) {
+            activeThinking.durationMs = event.durationMs;
+          }
+          activeThinking = null;
+        } else {
+          const item: ThinkingDisplayItem = {
+            type: 'thinking',
+            id: `thinking-${index}`,
+            text: event.text,
+            streaming: false,
+            ...(typeof event.durationMs === 'number' && event.durationMs > 0
+              ? { durationMs: event.durationMs }
+              : {}),
+          };
+          items.push(item);
+        }
+        break;
+      }
+
       case 'assistant_delta':
-        closeGroup();
+        finishThinking();
+        closeIdleGroup();
         if (activeAssistant) {
           activeAssistant.text += event.text;
           activeAssistant.streaming = true;
@@ -174,16 +236,19 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
             streaming: true,
           };
           applyMetrics(activeAssistant, pendingMetrics);
+          lastAssistant = activeAssistant;
           items.push(activeAssistant);
         }
         break;
 
       case 'assistant_text':
-        closeGroup();
+        finishThinking();
+        closeIdleGroup();
         if (activeAssistant) {
           activeAssistant.text = event.text;
           activeAssistant.streaming = false;
           applyMetrics(activeAssistant, pendingMetrics);
+          lastAssistant = activeAssistant;
           activeAssistant = null;
         } else {
           const item: AssistantDisplayItem = {
@@ -193,13 +258,14 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
             streaming: false,
           };
           applyMetrics(item, pendingMetrics);
+          lastAssistant = item;
           items.push(item);
         }
         pendingMetrics = null;
         break;
 
       case 'tool_start': {
-        closeAssistant();
+        finishThinking();
         pendingMetrics = null;
         if (event.name === 'update_plan') {
           planCallIds.add(event.id);
@@ -230,7 +296,6 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
       }
 
       case 'permission_request': {
-        closeAssistant();
         if (planCallIds.has(event.id) || hiddenCallIds.has(event.id)) break;
         const group = ensureGroup(event.id);
         let call = group.calls.find((entry) => entry.id === event.id);
@@ -250,7 +315,6 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
       }
 
       case 'permission_decision': {
-        closeAssistant();
         if (planCallIds.has(event.id) || hiddenCallIds.has(event.id)) break;
         const call = findCall(event.id);
         if (call?.permission?.state === 'pending') {
@@ -264,7 +328,6 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
       }
 
       case 'tool_result': {
-        closeAssistant();
         if (planCallIds.has(event.id) || hiddenCallIds.has(event.id)) {
           planCallIds.delete(event.id);
           hiddenCallIds.delete(event.id);
@@ -302,6 +365,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
       case 'error':
         closeGroup();
         closeAssistant();
+        finishThinking();
         pendingMetrics = null;
         items.push({ type: 'error', id: `error-${index}`, message: event.message });
         break;
@@ -328,12 +392,17 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
         if (typeof event.tokensPerSecond === 'number' && event.tokensPerSecond > 0) {
           metrics.tokensPerSecond = event.tokensPerSecond;
         }
-        pendingMetrics =
-          metrics.durationMs !== undefined || metrics.tokensPerSecond !== undefined
-            ? metrics
-            : null;
+        const hasAny =
+          metrics.durationMs !== undefined || metrics.tokensPerSecond !== undefined;
+        if (!hasAny) break;
         if (activeAssistant) {
-          applyMetrics(activeAssistant, pendingMetrics);
+          pendingMetrics = metrics;
+          applyMetrics(activeAssistant, metrics);
+        } else if (lastAssistant && !hasMetrics(lastAssistant)) {
+          applyMetrics(lastAssistant, metrics);
+          pendingMetrics = null;
+        } else {
+          pendingMetrics = null;
         }
         break;
       }
@@ -341,6 +410,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
       case 'done':
         closeGroup();
         closeAssistant();
+        finishThinking();
         pendingMetrics = null;
         break;
     }
