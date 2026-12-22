@@ -1,9 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import * as fs from 'node:fs/promises';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
-import { Ollama } from 'ollama';
-import type { ChatRequest, ChatResponse, Message, ToolCall } from 'ollama';
-import type { AgentEvent, PlanEvent, PlanStep, UiEvent } from './events.js';
+import { ToolLoopAgent, isStepCount, pruneMessages, type ModelMessage } from 'ai';
+import type {
+  AgentEvent,
+  PermissionDecisionEvent,
+  PlanEvent,
+  PlanStep,
+  UiEvent,
+} from './events.js';
 import { INTERRUPTED_TOOL_OUTPUT } from './events.js';
 import type { StepEntries, StoredMessage } from './db.js';
 import { PermissionManager } from './permissions.js';
@@ -11,44 +16,38 @@ import { repairInterruptedSession, type SessionDatabase } from './sessions.js';
 import { defaultProjectRoot } from './project.js';
 import type { ShellManager } from './shells.js';
 import { logModelRequest, startDebugActivity, type DebugLog } from './debug.js';
-import { compactModelContext, estimateTokens, explicitlyWithoutTools } from './modelContext.js';
+import { estimateTokens, explicitlyWithoutTools } from './modelContext.js';
 import { buildSystemPrompt } from './system.js';
 import { discoverGitBranch, readProjectContext } from './projectContext.js';
 import { discoverVerificationCommands } from './verification.js';
+import { toAiTools, DENIED_MESSAGE, type RecordedOutcome, type ToolRunRuntime } from './agentTools.js';
+import {
+  createLanguageModel,
+  DEFAULT_MODEL,
+  KEEP_ALIVE,
+  NUM_CTX,
+  TEMPERATURE,
+  type ChatClient,
+  type ChatStream,
+} from './model.js';
+import { storedMessagesToModelMessages } from './messageStore.js';
+import type { ToolOutcome, ToolRegistry } from './tools.js';
 
 export { buildSystemPrompt, type PromptContext } from './system.js';
-import {
-  createToolRegistry,
-  type ToolDef,
-  type ToolOutcome,
-  type ToolRegistry,
-} from './tools.js';
+export {
+  DEFAULT_MODEL,
+  KEEP_ALIVE,
+  NUM_CTX,
+  TEMPERATURE,
+  type ChatClient,
+  type ChatStream,
+} from './model.js';
+export { DENIED_MESSAGE };
 
-export const DEFAULT_MODEL = 'qwen3.5:4b';
 export const MAX_ITERATIONS = 50;
-export const NUM_CTX = 16_384;
-export const TEMPERATURE = 0.2;
-/** Keep the model loaded between requests so the next reply does not wait for a cold start. */
-export const KEEP_ALIVE = '30m';
+
 export function sharedModelOptions() {
   return { num_ctx: NUM_CTX, temperature: TEMPERATURE };
-}
-export const DENIED_MESSAGE = 'User denied this action.';
-
-export type ChatStream = AsyncIterable<ChatResponse> & { abort?: () => void };
-type ModelResponse = ChatResponse & { prompt_eval_cached_count?: number };
-
-export interface ChatClient {
-  chat(request: ChatRequest & { stream: true }): Promise<ChatStream>;
-  chat(request: ChatRequest & { stream?: false }): Promise<ChatResponse>;
-}
-
-function isChatStream(value: unknown): value is ChatStream {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    typeof (value as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === 'function'
-  );
 }
 
 export interface UsageInfo {
@@ -67,10 +66,17 @@ export interface SessionRunContext {
 export interface RunOptions {
   debug?: DebugLog;
   signal?: AbortSignal;
-  history?: Message[];
+  history?: Array<{
+    role: string;
+    content: string;
+    tool_calls?: Array<{ id?: string; function: { name: string; arguments: Record<string, unknown> } }>;
+    tool_name?: string;
+  }>;
   model?: string;
   think?: boolean;
   onUsage?: (usage: UsageInfo) => void;
+  /** Yield usage events into the agent stream (used by the web SSE surface). */
+  yieldUsage?: boolean;
   onThinking?: (thinking: string) => void;
   /** Persist messages and events for this session, and resume from its history. */
   session?: SessionRunContext;
@@ -82,6 +88,7 @@ export interface AgentOptions {
   model?: string;
   projectRoot?: string;
   permissions?: PermissionManager;
+  /** Inject a custom Ollama-compatible client (tests and custom transports). */
   client?: ChatClient;
   think?: boolean;
   logDir?: string;
@@ -118,31 +125,58 @@ function toolSignature(name: string, args: unknown): string {
   return `${name}\u0000${stableStringify(args)}`;
 }
 
-function safePreview(tool: ToolDef, args: unknown): string {
-  try {
-    return tool.preview(args);
-  } catch {
-    return tool.name;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+class EventQueue<T> {
+  private readonly values: T[] = [];
+  private readonly waiters: Array<(result: IteratorResult<T>) => void> = [];
+  private closed = false;
+
+  push(value: T): void {
+    if (this.closed) return;
+    const waiter = this.waiters.shift();
+    if (waiter) waiter({ value, done: false });
+    else this.values.push(value);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    while (this.waiters.length > 0) {
+      this.waiters.shift()!({ value: undefined as never, done: true });
+    }
+  }
+
+  async *[Symbol.asyncIterator](): AsyncGenerator<T> {
+    while (true) {
+      if (this.values.length > 0) {
+        yield this.values.shift()!;
+        continue;
+      }
+      if (this.closed) return;
+      const next = await new Promise<IteratorResult<T>>((resolve) => {
+        this.waiters.push(resolve);
+      });
+      if (next.done) return;
+      yield next.value;
+    }
   }
 }
 
-function safeNeedsPermission(tool: ToolDef, args: unknown): boolean {
-  try {
-    return tool.needsPermission(args);
-  } catch {
-    return true;
-  }
+interface OllamaProviderMetadata {
+  totalDurationNs?: number;
+  evalDurationNs?: number;
+  promptEvalDurationNs?: number;
+  loadDurationNs?: number;
+  promptEvalCachedCount?: number;
 }
 
-function toStoredMessage(message: Message): StoredMessage {
-  return {
-    role: message.role,
-    content: message.content,
-    ...(message.tool_calls && message.tool_calls.length > 0
-      ? { tool_calls: message.tool_calls }
-      : {}),
-    ...(message.tool_name ? { tool_name: message.tool_name } : {}),
-  };
+function ollamaMetadata(metadata: unknown): OllamaProviderMetadata {
+  if (!isRecord(metadata)) return {};
+  const ollama = metadata.ollama;
+  return isRecord(ollama) ? (ollama as OllamaProviderMetadata) : {};
 }
 
 export class Agent {
@@ -154,7 +188,7 @@ export class Agent {
   readonly maxIterations: number;
   readonly sessionLogPath: string;
 
-  private readonly client: ChatClient;
+  private readonly client?: ChatClient;
 
   constructor(options: AgentOptions = {}) {
     this.model =
@@ -162,24 +196,22 @@ export class Agent {
     this.think = options.think ?? readThinkFlag(process.env.CHIEF_THINK);
     this.maxIterations = Math.max(1, Math.floor(options.maxIterations ?? MAX_ITERATIONS));
     this.projectRoot = path.resolve(options.projectRoot ?? defaultProjectRoot());
-    this.tools = createToolRegistry(this.projectRoot, { shells: options.shells });
+    this.tools = toToolRegistry(this.projectRoot, options.shells);
     this.permissions = options.permissions ?? new PermissionManager();
-    this.client = options.client ?? new Ollama();
+    this.client = options.client;
 
     const logDir = path.resolve(options.logDir ?? path.join(process.cwd(), 'logs'));
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     this.sessionLogPath = path.join(logDir, `session-${timestamp}.jsonl`);
   }
 
-  private async logModelResponse(iteration: number, response: ChatResponse): Promise<void> {
-    await fs.mkdir(path.dirname(this.sessionLogPath), { recursive: true });
-    const entry = {
-      timestamp: new Date().toISOString(),
-      type: 'model_response',
-      iteration,
-      response,
-    };
-    await fs.appendFile(this.sessionLogPath, `${JSON.stringify(entry)}\n`, 'utf8');
+  private logModelResponse(entry: Record<string, unknown>): void {
+    mkdirSync(path.dirname(this.sessionLogPath), { recursive: true });
+    appendFileSync(
+      this.sessionLogPath,
+      `${JSON.stringify({ timestamp: new Date().toISOString(), type: 'model_response', ...entry })}\n`,
+      'utf8',
+    );
   }
 
   async *run(prompt: string, runOptions: RunOptions = {}): AsyncGenerator<AgentEvent, void, void> {
@@ -202,29 +234,25 @@ export class Agent {
         verificationCommands,
         toolNames: this.tools.names(),
       });
-    const systemPrompt = buildPrompt();
 
-    let messages: Message[];
+    let history: ModelMessage[];
+    const initialSystemPrompt = buildPrompt();
     if (session) {
       repairInterruptedSession(session.db, session.sessionId);
       const stored = session.db.listMessages(session.sessionId);
       hadStoredMessages = stored.length > 0;
-      messages = hadStoredMessages ? stored : [];
-      // Replace legacy snapshots in the model view of existing sessions.
-      if (messages[0]?.role === 'system') {
-        messages[0] = { role: 'system', content: systemPrompt };
-      } else {
-        messages.unshift({ role: 'system', content: systemPrompt });
-      }
+      history = storedMessagesToModelMessages(stored);
     } else {
-      messages = [...(runOptions.history ?? [])];
-      if (messages.length === 0 || messages[0]?.role !== 'system') {
-        messages.unshift({ role: 'system', content: systemPrompt });
-      } else {
-        messages[0] = { role: 'system', content: systemPrompt };
-      }
+      history = storedMessagesToModelMessages(
+        (runOptions.history ?? []).map((message) => ({
+          role: message.role,
+          content: message.content,
+          ...(message.tool_calls ? { tool_calls: message.tool_calls } : {}),
+          ...(message.tool_name ? { tool_name: message.tool_name } : {}),
+        })) as StoredMessage[],
+      );
     }
-    messages.push({ role: 'user', content: prompt });
+    const messages: ModelMessage[] = [...history, { role: 'user', content: prompt }];
 
     const persist = (entries: StepEntries): void => {
       if (session) session.db.appendStep(session.sessionId, entries);
@@ -232,19 +260,10 @@ export class Agent {
     const persistEvent = (event: UiEvent): void => {
       persist({ events: [event] });
     };
-    const persistDone = (): void => {
-      persistEvent({ type: 'done' });
-    };
 
     if (session) {
       const initialMessages: StoredMessage[] = [];
-      if (!hadStoredMessages) {
-        const firstSystem = messages[0];
-        initialMessages.push({
-          role: 'system',
-          content: typeof firstSystem?.content === 'string' ? firstSystem.content : '',
-        });
-      }
+      if (!hadStoredMessages) initialMessages.push({ role: 'system', content: initialSystemPrompt });
       initialMessages.push({ role: 'user', content: prompt });
       persist({
         events: [{ type: 'user_message', text: displayPrompt }],
@@ -253,6 +272,12 @@ export class Agent {
     }
     yield { type: 'user_message', text: displayPrompt };
 
+    if (runOptions.signal?.aborted) {
+      persistEvent({ type: 'done' });
+      yield { type: 'done' };
+      return;
+    }
+
     const model = runOptions.model?.trim() || this.model;
     const think = runOptions.think ?? this.think;
     const signal = runOptions.signal;
@@ -260,429 +285,511 @@ export class Agent {
     const availableTools = this.tools.toOllamaTools();
     const toolSchemaTokens = availableTools.length ? estimateTokens(availableTools) : 0;
 
-    let lastSignature: string | null = null;
-    let repeatCount = 0;
+    const queue = new EventQueue<AgentEvent>();
+    const outcomes = new Map<string, RecordedOutcome>();
+    const plans = new Map<string, PlanStep[]>();
+    const toolInputs = new Map<string, unknown>();
+    const errorOverrides = new Map<string, string>();
+    const internalAbort = new AbortController();
+    const combinedSignal = signal
+      ? AbortSignal.any([signal, internalAbort.signal])
+      : internalAbort.signal;
 
-    try {
-      for (let iteration = 0; iteration < this.maxIterations; iteration += 1) {
-        if (signal?.aborted) {
-          persistDone();
-          yield { type: 'done' };
-          return;
-        }
+    let doneEmitted = false;
+    let loopError: string | undefined;
+    const emitEvent = (event: AgentEvent, yieldEvent = true): void => {
+      persistEvent(event);
+      if (yieldEvent) queue.push(event);
+    };
+    const finishWithDone = (): void => {
+      if (doneEmitted) return;
+      doneEmitted = true;
+      persistEvent({ type: 'done' });
+      queue.push({ type: 'done' });
+    };
 
-        let response: ModelResponse;
-        let chunks = 0;
-        let contentChars = 0;
-        let thinkingChars = 0;
-        let sawOutput = false;
-        const modelStarted = Date.now();
-        const finishModel = startDebugActivity(
-          runOptions.debug,
-          'model',
-          { iteration: iteration + 1, model, messageCount: messages.length },
-          () => ({ chunks, contentChars, thinkingChars }),
-        );
-        try {
-          const liveSystemPrompt = buildPrompt();
-          if (messages[0]?.role === 'system') {
-            messages[0] = { role: 'system', content: liveSystemPrompt };
-          } else {
-            messages.unshift({ role: 'system', content: liveSystemPrompt });
-          }
-          const context = compactModelContext(messages, toolSchemaTokens);
-          runOptions.debug?.('model.context', {
-            iteration: iteration + 1,
-            originalEstimatedTokens: context.originalTokens,
-            estimatedTokens: context.estimatedTokens,
-            systemEstimatedTokens: estimateTokens(messages[0]?.content ?? ''),
-            toolSchemaEstimatedTokens: toolSchemaTokens,
-            toolCount: availableTools.length,
-            messageCount: context.messages.length,
-            compactedGroups: context.compactedGroups,
-            droppedTurns: context.droppedTurns,
-          });
-          const request: ChatRequest & { stream: true } = {
-            model,
-            messages: context.messages,
-            ...(availableTools.length ? { tools: availableTools } : {}),
-            think,
-            keep_alive: KEEP_ALIVE,
-            stream: true,
-            options: sharedModelOptions(),
-          };
-          logModelRequest(request);
-          const result = await this.client.chat(request);
+    const runtime: ToolRunRuntime = {
+      permissions: this.permissions,
+      ...(signal ? { signal: combinedSignal } : {}),
+      ...(session ? { sessionId: session.sessionId } : {}),
+      emitEvent: (event, yieldEvent) => emitEvent(event, yieldEvent),
+      persistEvent: (event: AgentEvent | PermissionDecisionEvent) => persistEvent(event),
+      recordOutcome: (callId, outcome) => outcomes.set(callId, outcome),
+      recordPlan: (callId, steps) => plans.set(callId, steps),
+    };
 
-          if (isChatStream(result)) {
-            const onAbort = () => result.abort?.();
-            signal?.addEventListener('abort', onAbort, { once: true });
-            let lastChunk: ChatResponse | null = null;
-            let content = '';
-            let thinking = '';
-            const toolCalls: ToolCall[] = [];
-            const seenToolCalls = new Set<string>();
-            try {
-              for await (const chunk of result) {
-                chunks += 1;
-                if (chunks === 1) runOptions.debug?.('model.first_chunk', {
-                  iteration: iteration + 1, elapsedMs: Date.now() - modelStarted,
-                });
-                if (!sawOutput && (chunk.message?.content || chunk.message?.thinking || chunk.message?.tool_calls?.length)) {
-                  sawOutput = true;
-                  runOptions.debug?.('model.first_output', {
-                    iteration: iteration + 1, elapsedMs: Date.now() - modelStarted,
-                  });
-                }
-                if (signal?.aborted) {
-                  result.abort?.();
-                  break;
-                }
-                lastChunk = chunk;
+    const aiTools = toolsDisabledByUser ? {} : toAiTools(this.tools, runtime);
+    const languageModel = createLanguageModel({
+      model,
+      ...(this.client ? { client: this.client } : {}),
+    });
 
-                const deltaContent =
-                  typeof chunk.message?.content === 'string' ? chunk.message.content : '';
-                if (deltaContent !== '') {
-                  contentChars += deltaContent.length;
-                  content += deltaContent;
-                  // Final done chunks may repeat/flush content without being an increment.
-                  if (chunk.done !== true) {
-                    yield { type: 'assistant_delta', text: deltaContent };
-                  }
-                }
-
-                if (typeof chunk.message?.thinking === 'string') {
-                  thinking += chunk.message.thinking;
-                  thinkingChars += chunk.message.thinking.length;
-                }
-
-                if (Array.isArray(chunk.message?.tool_calls)) {
-                  for (const call of chunk.message.tool_calls) {
-                    const key = stableStringify(call);
-                    if (!seenToolCalls.has(key)) {
-                      seenToolCalls.add(key);
-                      toolCalls.push(call);
-                    }
-                  }
-                }
-              }
-            } finally {
-              signal?.removeEventListener('abort', onAbort);
-            }
-
-            const tail: ModelResponse = lastChunk ?? ({ model, created_at: new Date() } as ChatResponse);
-            response = {
-              model: typeof tail.model === 'string' ? tail.model : model,
-              created_at: tail.created_at ?? new Date(),
-              message: {
-                role: 'assistant',
-                content,
-                ...(thinking !== '' ? { thinking } : {}),
-                ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
-              },
-              done: tail.done ?? true,
-              done_reason: tail.done_reason ?? 'stop',
-              total_duration: tail.total_duration ?? 0,
-              load_duration: tail.load_duration ?? 0,
-              prompt_eval_count: tail.prompt_eval_count ?? 0,
-              prompt_eval_cached_count: tail.prompt_eval_cached_count,
-              prompt_eval_duration: tail.prompt_eval_duration ?? 0,
-              eval_count: tail.eval_count ?? 0,
-              eval_duration: tail.eval_duration ?? 0,
+    const producer = (async () => {
+      let lastSignature: string | null = null;
+      let repeatCount = 0;
+      let currentText = '';
+      let currentReasoning = '';
+      let currentToolCalls: Array<{ id: string; name: string; args: unknown }> = [];
+      let assistantPersisted = false;
+      let textEmitted = false;
+      let stepIndex = 0;
+      let stepStartedAt = Date.now();
+      let sawFirstOutput = false;
+      let streamError: unknown;
+      let stoppedBy: string | undefined;
+      let lastFinishReason: string | undefined;
+      let pendingCall:
+        | {
+            usage: {
+              inputTokens?: number;
+              outputTokens?: number;
+              totalTokens?: number;
+              inputTokenDetails: { cacheReadTokens?: number };
             };
-          } else {
-            response = result;
+            performance: {
+              responseTimeMs: number;
+              outputTokensPerSecond?: number;
+            };
+            providerMetadata?: unknown;
+            finishReason: string;
           }
-        } catch (error) {
-          if (signal?.aborted) {
-            persistDone();
-            yield { type: 'done' };
-            return;
-          }
-          const errorEvent: AgentEvent = {
-            type: 'error',
-            message: `Ollama request failed: ${errorMessage(error)}`,
-          };
-          persist({ events: [errorEvent, { type: 'done' }] });
-          yield errorEvent;
-          yield { type: 'done' };
-          return;
-        } finally {
-          finishModel();
-          if (session) {
-            try {
-              session.db.recordModelCall?.(session.sessionId, 'run', Date.now() - modelStarted, signal?.aborted ? 'aborted' : 'finished');
-            } catch {
-              runOptions.debug?.('model.metrics_error');
-            }
-          }
-        }
+        | undefined;
 
-        if (signal?.aborted) {
-          persistDone();
-          yield { type: 'done' };
-          return;
-        }
+      const storedToolCalls = () =>
+        currentToolCalls.map((call) => ({
+          ...(call.id ? { id: call.id } : {}),
+          function: {
+            name: call.name,
+            arguments: isRecord(call.args) ? call.args : {},
+          },
+        }));
 
-        await this.logModelResponse(iteration, response);
-        runOptions.debug?.('model.response', {
-          iteration: iteration + 1,
-          promptTokens: response.prompt_eval_count ?? 0,
-          cachedPromptTokens: response.prompt_eval_cached_count ?? null,
-          evalTokens: response.eval_count ?? 0,
-          toolCalls: response.message?.tool_calls?.length ?? 0,
-          promptEvalMs: Math.round((response.prompt_eval_duration ?? 0) / 1_000_000),
-          evalMs: Math.round((response.eval_duration ?? 0) / 1_000_000),
-          loadMs: Math.round((response.load_duration ?? 0) / 1_000_000),
-          totalMs: Math.round((response.total_duration ?? 0) / 1_000_000),
+      const ensureAssistantPersisted = (): void => {
+        if (assistantPersisted) return;
+        assistantPersisted = true;
+        const toolCalls = storedToolCalls();
+        if (currentText === '' && toolCalls.length === 0) return;
+        persist({
+          messages: [
+            {
+              role: 'assistant',
+              content: currentText,
+              ...(toolCalls.length > 0 ? { tool_calls: toolCalls as never } : {}),
+            },
+          ],
+        });
+      };
+
+      try {
+        const agent = new ToolLoopAgent({
+          id: 'chief',
+          model: languageModel,
+          instructions: initialSystemPrompt,
+          tools: aiTools,
+          stopWhen: isStepCount(this.maxIterations),
+          temperature: TEMPERATURE,
+          providerOptions: {
+            ollama: {
+              think,
+              options: { num_ctx: NUM_CTX },
+            },
+          },
+          toolCallConcurrency: 1,
+          prepareStep: ({ messages: stepMessages, stepNumber }) => {
+            const pruned = pruneMessages({
+              messages: stepMessages,
+              toolCalls: 'before-last-3-messages',
+            });
+            const overridden = pruned.map((message) => {
+              if (message.role !== 'tool' || typeof message.content === 'string') return message;
+              const content = message.content.map((part) => {
+                if (part.type !== 'tool-result') return part;
+                const replacement = errorOverrides.get(part.toolCallId);
+                if (!replacement) return part;
+                return { ...part, output: { type: 'text' as const, value: replacement } };
+              });
+              return { ...message, content };
+            });
+            const instructions = buildPrompt();
+            runOptions.debug?.('model.context', {
+              iteration: stepNumber + 1,
+              originalEstimatedTokens: estimateTokens(stepMessages) + toolSchemaTokens,
+              estimatedTokens: estimateTokens(overridden) + toolSchemaTokens,
+              systemEstimatedTokens: estimateTokens(instructions),
+              toolSchemaEstimatedTokens: toolSchemaTokens,
+              toolCount: Object.keys(aiTools).length,
+              messageCount: overridden.length,
+              compactedGroups: 0,
+              droppedTurns: 0,
+            });
+            return { messages: overridden, instructions };
+          },
+          onStepStart: () => {
+            stepStartedAt = Date.now();
+            currentText = '';
+            currentReasoning = '';
+            currentToolCalls = [];
+            assistantPersisted = false;
+            textEmitted = false;
+            sawFirstOutput = false;
+          },
+          onLanguageModelCallStart: () => {
+            const request = {
+              model,
+              messages: messages as unknown as Array<{ role: string; content: unknown }>,
+              tools: availableTools,
+              think,
+              keep_alive: KEEP_ALIVE,
+              stream: true,
+              options: sharedModelOptions(),
+            };
+            logModelRequest(request);
+          },
+          onLanguageModelCallEnd: (event) => {
+            pendingCall = {
+              usage: event.usage,
+              performance: event.performance,
+              ...(event.providerMetadata !== undefined
+                ? { providerMetadata: event.providerMetadata }
+                : {}),
+              finishReason: event.finishReason,
+            };
+          },
+          onStepEnd: () => {
+            // Step persistence, logging, and usage are finalized on the stream's finish-step part.
+          },
+          onStepError: (event) => {
+            streamError = event.error;
+          },
         });
 
-        if (runOptions.onUsage) {
-          const promptTokens = typeof response.prompt_eval_count === 'number' ? response.prompt_eval_count : 0;
-          const evalTokens = typeof response.eval_count === 'number' ? response.eval_count : 0;
-          const totalNs =
-            typeof response.total_duration === 'number' && response.total_duration > 0
-              ? response.total_duration
-              : typeof response.eval_duration === 'number' && response.eval_duration > 0
-                ? response.eval_duration
-                : 0;
-          const evalNs =
-            typeof response.eval_duration === 'number' && response.eval_duration > 0
-              ? response.eval_duration
-              : 0;
-          const durationMs = totalNs > 0 ? Math.round(totalNs / 1_000_000) : 0;
-          const tokensPerSecond =
-            evalNs > 0 && evalTokens > 0 ? evalTokens / (evalNs / 1_000_000_000) : 0;
-          const usage: UsageInfo = {
-            promptTokens,
-            evalTokens,
-            totalTokens: promptTokens + evalTokens,
-            ...(durationMs > 0 ? { durationMs } : {}),
-            ...(tokensPerSecond > 0 ? { tokensPerSecond } : {}),
-          };
-          if (session) {
-            persistEvent({ type: 'usage', ...usage });
-          }
-          runOptions.onUsage(usage);
-        }
+        const result = await agent.stream({
+          messages,
+          abortSignal: combinedSignal,
+        });
 
-        if (signal?.aborted) {
-          persistDone();
-          yield { type: 'done' };
-          return;
-        }
-
-        const message = response.message ?? ({ role: 'assistant', content: '' } as Message);
-        const content = typeof message.content === 'string' ? message.content : '';
-        const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-
-        if (runOptions.onThinking && typeof message.thinking === 'string' && message.thinking.trim() !== '') {
-          runOptions.onThinking(message.thinking);
-        }
-
-        if (toolCalls.length === 0) {
-          if (content.trim() !== '') {
-            const assistantMessage: Message = {
-              role: 'assistant',
-              content,
-              ...(typeof message.thinking === 'string' && message.thinking !== ''
-                ? { thinking: message.thinking }
-                : {}),
-            };
-            messages.push(assistantMessage);
-            const assistantEvent: AgentEvent = { type: 'assistant_text', text: content };
-            persist({ events: [assistantEvent], messages: [toStoredMessage(assistantMessage)] });
-            yield assistantEvent;
-          }
-          persistDone();
-          yield { type: 'done' };
-          return;
-        }
-
-        // A model may stream preamble text before its tool calls; keep it in sync
-        // with what was shown live by persisting the final assistant text too.
-        if (content.trim() !== '') {
-          const preambleEvent: AgentEvent = { type: 'assistant_text', text: content };
-          persistEvent(preambleEvent);
-          yield preambleEvent;
-        }
-
-        // Keep the assistant turn (including thinking, if any) in history for the model.
-        const assistantMessage: Message = {
-          role: 'assistant',
-          content,
-          ...(typeof message.thinking === 'string' && message.thinking !== ''
-            ? { thinking: message.thinking }
-            : {}),
-          tool_calls: toolCalls,
-        };
-        messages.push(assistantMessage);
-        persist({ messages: [toStoredMessage(assistantMessage)] });
-
-        for (const rawCall of toolCalls) {
-          if (signal?.aborted) {
-            persistDone();
-            yield { type: 'done' };
-            return;
+        for await (const part of result.stream) {
+          if (combinedSignal.aborted) {
+            await result.stream.cancel().catch(() => undefined);
+            break;
           }
 
-          const fn = (rawCall as Partial<ToolCall> | undefined)?.function;
-          const name = typeof fn?.name === 'string' ? fn.name : '';
-          const args: unknown = fn?.arguments;
-
-          const signature = toolSignature(name, args);
-          if (signature === lastSignature) {
-            repeatCount += 1;
-          } else {
-            lastSignature = signature;
-            repeatCount = 1;
+          if (part.type === 'start-step') {
+            currentText = '';
+            currentReasoning = '';
+            currentToolCalls = [];
+            assistantPersisted = false;
+            textEmitted = false;
+            sawFirstOutput = false;
+            stepStartedAt = Date.now();
+            continue;
           }
 
-          if (repeatCount >= 3) {
-            const errorEvent: AgentEvent = {
-              type: 'error',
-              message: `Loop detected: the model repeated the same tool call "${name}" 3 times in a row. Stopping.`,
-            };
-            persist({ events: [errorEvent, { type: 'done' }] });
-            yield errorEvent;
-            yield { type: 'done' };
-            return;
-          }
-
-          const id = `call_${randomUUID()}`;
-          const startEvent: AgentEvent = { type: 'tool_start', id, name, args };
-          persistEvent(startEvent);
-          yield startEvent;
-
-          let outcome: ToolOutcome;
-          const validation = !toolsDisabledByUser
-            ? this.tools.validate(name, args)
-            : { ok: false as const, output: 'Tools are disabled for this request.' };
-
-          if (!validation.ok) {
-            outcome = { ok: false, output: validation.output };
-          } else {
-            const tool = validation.tool;
-            const parsedArgs = validation.args;
-            let prechecked: ToolOutcome | null = null;
-            if (tool.precheck) {
-              try {
-                prechecked = await tool.precheck(parsedArgs);
-              } catch (error) {
-                prechecked = { ok: false, output: `${tool.name} failed: ${errorMessage(error)}` };
-              }
+          if (part.type === 'text-delta') {
+            if (!sawFirstOutput) {
+              sawFirstOutput = true;
+              runOptions.debug?.('model.first_chunk', {
+                iteration: stepIndex + 1,
+                elapsedMs: Date.now() - stepStartedAt,
+              });
+              runOptions.debug?.('model.first_output', {
+                iteration: stepIndex + 1,
+                elapsedMs: Date.now() - stepStartedAt,
+              });
             }
-
-            if (prechecked) {
-              outcome = prechecked;
-            } else {
-              let allowed = true;
-              if (safeNeedsPermission(tool, parsedArgs) && !this.permissions.isAllowed(tool.name)) {
-                const preview = safePreview(tool, parsedArgs);
-                const decisionPromise = this.permissions.request({ id, name: tool.name, preview });
-                const finishPermission = startDebugActivity(runOptions.debug, 'permission', { id, tool: tool.name });
-                const requestEvent: AgentEvent = { type: 'permission_request', id, name: tool.name, preview };
-                persistEvent(requestEvent);
-                yield requestEvent;
-                let decision;
-                try {
-                  decision = await decisionPromise;
-                  runOptions.debug?.('permission.decision', { id, decision });
-                } finally {
-                  finishPermission();
-                }
-                if (!signal?.aborted) {
-                  persistEvent({ type: 'permission_decision', id, decision });
-                }
-                allowed = !signal?.aborted && decision !== 'deny';
-              }
-
-              if (signal?.aborted) {
-                persistDone();
-                yield { type: 'done' };
-                return;
-              }
-
-              if (allowed) {
-                const finishTool = startDebugActivity(runOptions.debug, 'tool', { id, tool: name });
-                try {
-                  outcome = await this.tools.runValidated(tool, parsedArgs, {
-                    signal,
-                    callId: id,
-                    ...(runOptions.session ? { sessionId: runOptions.session.sessionId } : {}),
-                  });
-                } finally {
-                  finishTool();
-                }
-              } else {
-                outcome = { ok: false, output: DENIED_MESSAGE };
-              }
+            currentText += part.text;
+            const meta = ollamaMetadata(part.providerMetadata);
+            if (part.text !== '' && !(meta as { finalOnly?: boolean }).finalOnly) {
+              queue.push({ type: 'assistant_delta', text: part.text });
             }
+            continue;
           }
 
-          if (signal?.aborted) {
+          if (part.type === 'reasoning-delta') {
+            currentReasoning += part.text;
+            if (!sawFirstOutput) {
+              sawFirstOutput = true;
+              runOptions.debug?.('model.first_chunk', {
+                iteration: stepIndex + 1,
+                elapsedMs: Date.now() - stepStartedAt,
+              });
+              runOptions.debug?.('model.first_output', {
+                iteration: stepIndex + 1,
+                elapsedMs: Date.now() - stepStartedAt,
+              });
+            }
+            continue;
+          }
+
+          if (part.type === 'text-end') {
+            if (!textEmitted && currentText.trim() !== '') {
+              textEmitted = true;
+              emitEvent({ type: 'assistant_text', text: currentText }, true);
+            }
+            continue;
+          }
+
+          if (part.type === 'tool-call') {
+            const id = part.toolCallId;
+            const name = part.toolName;
+            const args = part.input;
+            const signature = toolSignature(name, args);
+            if (signature === lastSignature) repeatCount += 1;
+            else {
+              lastSignature = signature;
+              repeatCount = 1;
+            }
+            if (repeatCount >= 3) {
+              loopError = `Loop detected: the model repeated the same tool call "${name}" 3 times in a row. Stopping.`;
+              internalAbort.abort();
+              break;
+            }
+            currentToolCalls.push({ id, name, args });
+            if (!this.tools.get(name)) {
+              outcomes.set(id, {
+                ok: false,
+                output: `Unknown tool "${name}". Available tools: ${this.tools.names().join(', ')}.`,
+              });
+            }
+            emitEvent({ type: 'tool_start', id, name, args }, true);
+            continue;
+          }
+
+          if (part.type === 'tool-result') {
+            const id = part.toolCallId;
+            const outcome = outcomes.get(id);
+            const output = outcome?.output ?? extractToolOutput(part.output);
             const resultEvent: AgentEvent = {
               type: 'tool_result',
               id,
-              ok: false,
-              output: INTERRUPTED_TOOL_OUTPUT,
-              interrupted: true,
+              ok: outcome?.ok ?? true,
+              output,
+              ...(outcome?.interrupted ? { interrupted: true } : {}),
             };
-            const toolMessage: Message = {
-              role: 'tool',
-              tool_name: name,
-              content: INTERRUPTED_TOOL_OUTPUT,
-            };
-            messages.push(toolMessage);
+            if (!resultEvent.ok) errorOverrides.set(id, resultEvent.output);
+            ensureAssistantPersisted();
+            const planSteps = plans.get(id);
+            let planEvent: PlanEvent | undefined;
+            if (part.toolName === 'update_plan' && outcome?.ok && planSteps) {
+              planEvent = { type: 'plan', id, steps: planSteps };
+              currentPlan = planSteps;
+            }
+            persist({
+              events: planEvent ? [resultEvent, planEvent] : [resultEvent],
+              messages: [{ role: 'tool', tool_name: part.toolName, content: output }],
+            });
+            queue.push(resultEvent);
+            if (planEvent) queue.push(planEvent);
+            continue;
+          }
+
+          if (part.type === 'tool-error') {
+            const id = part.toolCallId;
+            const outcome = outcomes.get(id);
+            const output =
+              outcome?.output ??
+              (isRecord(part.error) && typeof part.error.message === 'string'
+                ? part.error.message
+                : String(part.error));
+            outcomes.set(id, { ok: false, output });
+            errorOverrides.set(id, output);
+            ensureAssistantPersisted();
+            const resultEvent: AgentEvent = { type: 'tool_result', id, ok: false, output };
             persist({
               events: [resultEvent],
-              messages: [toStoredMessage(toolMessage)],
+              messages: [{ role: 'tool', tool_name: part.toolName, content: output }],
             });
-            yield resultEvent;
-            persistDone();
-            yield { type: 'done' };
-            return;
+            queue.push(resultEvent);
+            continue;
           }
 
-          const resultEvent: AgentEvent = { type: 'tool_result', id, ok: outcome.ok, output: outcome.output };
-          let planEvent: PlanEvent | undefined;
-          if (name === 'update_plan' && outcome.ok && validation.ok) {
-            const steps = (validation.args as { steps: PlanStep[] }).steps;
-            currentPlan = steps;
-            planEvent = { type: 'plan', id, steps };
+          if (part.type === 'finish-step') {
+            ensureAssistantPersisted();
+            const iteration = stepIndex;
+            stepIndex += 1;
+            const call = pendingCall;
+            pendingCall = undefined;
+            const usageData = call?.usage ?? part.usage;
+            const performance = call?.performance ?? part.performance;
+            const providerMeta = ollamaMetadata(call?.providerMetadata);
+            const finishReason = call?.finishReason ?? part.finishReason;
+            if (currentReasoning.trim() !== '') {
+              runOptions.onThinking?.(currentReasoning);
+            }
+            const promptTokens = usageData.inputTokens ?? 0;
+            const evalTokens = usageData.outputTokens ?? 0;
+            const totalTokens = usageData.totalTokens ?? promptTokens + evalTokens;
+            const cachedPromptTokens =
+              providerMeta.promptEvalCachedCount ??
+              usageData.inputTokenDetails?.cacheReadTokens ??
+              null;
+            const durationMs =
+              typeof providerMeta.totalDurationNs === 'number' && providerMeta.totalDurationNs > 0
+                ? Math.round(providerMeta.totalDurationNs / 1_000_000)
+                : Math.round(performance.responseTimeMs);
+            const tokensPerSecond =
+              typeof providerMeta.evalDurationNs === 'number' &&
+              providerMeta.evalDurationNs > 0 &&
+              evalTokens > 0
+                ? evalTokens / (providerMeta.evalDurationNs / 1_000_000_000)
+                : performance.outputTokensPerSecond ?? 0;
+            const usage: UsageInfo = {
+              promptTokens,
+              evalTokens,
+              totalTokens,
+              ...(durationMs > 0 ? { durationMs } : {}),
+              ...(tokensPerSecond > 0 ? { tokensPerSecond } : {}),
+            };
+            if (session) {
+              session.db.recordModelCall?.(
+                session.sessionId,
+                'run',
+                durationMs,
+                combinedSignal.aborted ? 'aborted' : 'finished',
+              );
+            }
+            if (runOptions.onUsage || runOptions.yieldUsage) {
+              if (session) persistEvent({ type: 'usage', ...usage });
+              if (runOptions.yieldUsage) queue.push({ type: 'usage', ...usage });
+              runOptions.onUsage?.(usage);
+            }
+            const toolCalls = storedToolCalls();
+            const loggedResponse = {
+              model,
+              created_at: new Date().toISOString(),
+              message: {
+                role: 'assistant',
+                content: currentText,
+                ...(currentReasoning ? { thinking: currentReasoning } : {}),
+                ...(toolCalls.length > 0 ? { tool_calls: toolCalls } : {}),
+              },
+              done: true,
+              done_reason: finishReason,
+              total_duration:
+                providerMeta.totalDurationNs ?? Math.round(performance.responseTimeMs * 1_000_000),
+              load_duration: providerMeta.loadDurationNs ?? 0,
+              prompt_eval_count: promptTokens,
+              prompt_eval_cached_count: cachedPromptTokens,
+              prompt_eval_duration:
+                providerMeta.promptEvalDurationNs ??
+                Math.round(performance.responseTimeMs * 1_000_000),
+              eval_count: evalTokens,
+              eval_duration:
+                providerMeta.evalDurationNs ??
+                (tokensPerSecond > 0
+                  ? Math.round((evalTokens / tokensPerSecond) * 1_000_000_000)
+                  : 0),
+            };
+            this.logModelResponse({ iteration, response: loggedResponse });
+            runOptions.debug?.('model.response', {
+              iteration: iteration + 1,
+              promptTokens,
+              cachedPromptTokens,
+              evalTokens,
+              toolCalls: currentToolCalls.length,
+              promptEvalMs: Math.round(performance.responseTimeMs),
+              evalMs: Math.round(performance.responseTimeMs),
+              loadMs: 0,
+              totalMs: durationMs,
+            });
+            lastFinishReason = finishReason;
+            continue;
           }
-          const toolMessage: Message = {
-            role: 'tool',
-            tool_name: name,
-            content: outcome.output,
-          };
-          messages.push(toolMessage);
-          persist({
-            events: planEvent ? [resultEvent, planEvent] : [resultEvent],
-            messages: [toStoredMessage(toolMessage)],
-          });
-          yield resultEvent;
-          if (planEvent) yield planEvent;
+
+          if (part.type === 'finish') {
+            stoppedBy = part.stoppedBy;
+            continue;
+          }
+
+          if (part.type === 'error') {
+            streamError = part.error;
+            break;
+          }
+
+          if (part.type === 'abort') {
+            break;
+          }
         }
-      }
 
-      const errorEvent: AgentEvent = {
-        type: 'error',
-        message: `Stopped after ${this.maxIterations} iterations without a final answer.`,
-      };
-      persist({ events: [errorEvent, { type: 'done' }] });
-      yield errorEvent;
-      yield { type: 'done' };
-    } catch (error) {
-      if (signal?.aborted) {
-        persistDone();
-        yield { type: 'done' };
-        return;
+        if (signal?.aborted) {
+          finishWithDone();
+          return;
+        }
+
+        if (loopError) {
+          const errorEvent: AgentEvent = { type: 'error', message: loopError };
+          emitEvent(errorEvent, true);
+          finishWithDone();
+          return;
+        }
+
+        if (streamError !== undefined) {
+          const errorEvent: AgentEvent = {
+            type: 'error',
+            message: `Ollama request failed: ${errorMessage(streamError)}`,
+          };
+          emitEvent(errorEvent, true);
+          finishWithDone();
+          return;
+        }
+
+        if (stoppedBy === 'stop-condition' && lastFinishReason === 'tool-calls') {
+          const errorEvent: AgentEvent = {
+            type: 'error',
+            message: `Stopped after ${this.maxIterations} iterations without a final answer.`,
+          };
+          emitEvent(errorEvent, true);
+          finishWithDone();
+          return;
+        }
+
+        finishWithDone();
+      } catch (error) {
+        if (signal?.aborted) {
+          finishWithDone();
+          return;
+        }
+        if (loopError) {
+          const errorEvent: AgentEvent = { type: 'error', message: loopError };
+          emitEvent(errorEvent, true);
+          finishWithDone();
+          return;
+        }
+        const errorEvent: AgentEvent = {
+          type: 'error',
+          message: `Ollama request failed: ${errorMessage(error)}`,
+        };
+        emitEvent(errorEvent, true);
+        finishWithDone();
+      } finally {
+        queue.close();
       }
-      const errorEvent: AgentEvent = { type: 'error', message: `Agent error: ${errorMessage(error)}` };
-      persist({ events: [errorEvent, { type: 'done' }] });
-      yield errorEvent;
-      yield { type: 'done' };
+    })();
+
+    for await (const event of queue) {
+      yield event;
     }
+    await producer;
   }
+}
+
+function extractToolOutput(output: unknown): string {
+  if (typeof output === 'string') return output;
+  if (isRecord(output)) {
+    if (output.type === 'text' && typeof output.value === 'string') return output.value;
+    if (output.type === 'error-text' && typeof output.value === 'string') return output.value;
+    if (typeof output.value === 'string') return output.value;
+  }
+  try {
+    return JSON.stringify(output) ?? String(output);
+  } catch {
+    return String(output);
+  }
+}
+
+import { createToolRegistry } from './tools.js';
+import type { ShellManager as ShellManagerType } from './shells.js';
+
+function toToolRegistry(projectRoot: string, shells?: ShellManagerType): ToolRegistry {
+  return createToolRegistry(projectRoot, shells ? { shells } : {});
 }

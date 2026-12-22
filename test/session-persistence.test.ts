@@ -323,7 +323,7 @@ describe('Agent session persistence', () => {
     const firstSystem = firstClient.requests[0]!.messages![0]!.content;
     const secondSystem = secondClient.requests[0]!.messages![0]!.content;
     expect(firstSystem).not.toContain('hello.ts');
-    expect(firstSystem).not.toContain(workspace);
+    expect(firstSystem).toContain(workspace);
     expect(secondSystem).toBe(firstSystem);
     expect(secondSystem).not.toContain('added-later.ts');
   });

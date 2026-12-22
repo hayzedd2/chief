@@ -666,7 +666,7 @@ describe('Agent guards and session log', () => {
     expect(client.requests).toHaveLength(13);
   });
 
-  it('keeps earlier file writes in the model context while they fit the budget', async () => {
+  it('prunes older tool results before each model step', async () => {
     const firstContent = 'a'.repeat(6_000);
     const secondContent = 'b'.repeat(6_000);
     const thirdContent = 'c'.repeat(6_000);
@@ -681,9 +681,11 @@ describe('Agent guards and session log', () => {
     expect(events.at(-2)).toEqual({ type: 'assistant_text', text: 'Done.' });
     expect(client.requests).toHaveLength(4);
     const context = JSON.stringify(client.requests[3]!.messages);
-    expect(context).toContain(firstContent);
+    expect(context).not.toContain(firstContent);
     expect(context).toContain(secondContent);
     expect(context).toContain(thirdContent);
+    const sizes = client.requests.map((request) => JSON.stringify(request.messages).length);
+    expect(sizes[3]!).toBeLessThan(sizes[2]! + 4_000);
   });
 
   it('stops after the safety iteration limit without a final answer', async () => {

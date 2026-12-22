@@ -177,7 +177,7 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
   const ownsDatabase = !options?.db;
   const db = options?.db ?? openDatabase(options?.dbPath);
   const ollama = new Ollama();
-  const client = options?.client ?? ollama;
+  const injectedClient = options?.client;
   const pickFolder = options?.pickFolder ?? pickNativeFolder;
 
   const explicitProject = options?.projectRoot?.trim() || process.env.CHIEF_PROJECT?.trim() || '';
@@ -202,7 +202,11 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
   repairAllSessions(db);
 
   const shells = new ShellManager({ debug });
-  const defaultAgent = new Agent({ projectRoot: activeProjectRoot, client, shells });
+  const defaultAgent = new Agent({
+    projectRoot: activeProjectRoot,
+    ...(injectedClient ? { client: injectedClient } : {}),
+    shells,
+  });
   let currentModel = options?.model?.trim() || defaultAgent.model;
   let currentThink = options?.think ?? defaultAgent.think;
   let totalTokens = 0;
@@ -508,7 +512,12 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
         const sessionProjectRoot = session.project_root || activeProjectRoot;
         const controller = new AbortController();
         const permissions = getSessionPermissions(sessionId);
-        const runAgent = new Agent({ projectRoot: sessionProjectRoot, client, permissions, shells });
+        const runAgent = new Agent({
+          projectRoot: sessionProjectRoot,
+          ...(injectedClient ? { client: injectedClient } : {}),
+          permissions,
+          shells,
+        });
         const releaseRun = () => {
           if (activeRun?.controller === controller) {
             activeRun = null;
@@ -585,18 +594,9 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
             displayPrompt: rawPrompt,
             model: currentModel,
             think: currentThink,
+            yieldUsage: true,
             onUsage: (usage) => {
               totalTokens = usage.totalTokens;
-              sendSse(res, {
-                type: 'usage',
-                promptTokens: usage.promptTokens,
-                evalTokens: usage.evalTokens,
-                totalTokens: usage.totalTokens,
-                ...(usage.durationMs !== undefined ? { durationMs: usage.durationMs } : {}),
-                ...(usage.tokensPerSecond !== undefined
-                  ? { tokensPerSecond: usage.tokensPerSecond }
-                  : {}),
-              });
             },
           })) {
             switch (event.type) {

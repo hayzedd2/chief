@@ -25,10 +25,12 @@
     "eval:commitmood": "tsx eval/commitmood.ts"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "dependencies": {
+    "@ai-sdk/provider": "^4.0.43",
     "@fontsource/inter": "^5.3.2",
+    "ai": "^7.1.18",
     "better-sqlite3": "^13.2.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
@@ -38,6 +40,7 @@
     "loading-dev": "^0.4.1",
     "lucide-react": "^1.94.0",
     "ollama": "^0.6.4",
+    "ollama-ai-provider-v2": "^4.1.0",
     "radix-ui": "^1.9.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

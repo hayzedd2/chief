@@ -20,7 +20,7 @@ In plain terms: you tell Chief what you want, it reads the project, proposes cha
 
 ## Requirements
 
-- Node.js 20 or newer
+- Node.js 22 or newer
 - Ollama running locally with a model that supports tool calling (default: `qwen3.5:4b`)
 
 ```bash

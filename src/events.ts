@@ -100,6 +100,7 @@ export type AgentEvent =
   | PermissionRequestEvent
   | ToolResultEvent
   | CompactedEvent
+  | UsageEvent
   | ErrorEvent
   | DoneEvent;
 

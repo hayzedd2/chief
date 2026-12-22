@@ -305,8 +305,8 @@ describe('session API', () => {
     );
     expect(events.map((event) => event.type)).toEqual([
       'user_message',
-      'usage',
       'assistant_text',
+      'usage',
       'done',
     ]);
     expect(events[0]).toEqual({
@@ -422,12 +422,13 @@ describe('session API', () => {
     }
     expect(remaining.map((event) => event.type)).toEqual([
       'assistant_delta',
-      'usage',
       'assistant_text',
+      'usage',
       'done',
     ]);
     expect(remaining[0]).toEqual({ type: 'assistant_delta', text: 'world' });
-    expect(remaining[1]).toEqual({
+    expect(remaining[1]).toEqual({ type: 'assistant_text', text: 'Hello world' });
+    expect(remaining[2]).toEqual({
       type: 'usage',
       promptTokens: 5,
       evalTokens: 10,
@@ -435,15 +436,14 @@ describe('session API', () => {
       durationMs: 3250,
       tokensPerSecond: 5,
     });
-    expect(remaining[2]).toEqual({ type: 'assistant_text', text: 'Hello world' });
 
     const detail = await json<Record<string, any>>(
       await fetch(`${baseUrl}/sessions/${session.id}`),
     );
     expect(detail.events.map((event: UiEvent) => event.type)).toEqual([
       'user_message',
-      'usage',
       'assistant_text',
+      'usage',
       'done',
     ]);
     expect(detail.events.some((event: UiEvent) => event.type === 'assistant_delta')).toBe(false);
@@ -560,12 +560,12 @@ describe('session API', () => {
 
     // Use the workspace session while the active draft project is elsewhere.
     await postChat(baseUrl, workspaceSession.id, 'List the project files.');
-    expect(client.requests[0]!.messages?.[0]?.content).not.toContain(realWorkspace);
+    expect(client.requests[0]!.messages?.[0]?.content).toContain(realWorkspace);
     expect(client.requests[1]!.messages?.at(-1)?.content).toContain('hello.ts');
     expect(client.requests[1]!.messages?.at(-1)?.content).not.toContain('other.ts');
 
     await postChat(baseUrl, otherSession.id, 'List the project files.');
-    expect(client.requests[2]!.messages?.[0]?.content).not.toContain(otherRoot);
+    expect(client.requests[2]!.messages?.[0]?.content).toContain(otherRoot);
     expect(client.requests[3]!.messages?.at(-1)?.content).toContain('other.ts');
 
     // Switching the active project back and loading a session restores that session's project.
@@ -938,10 +938,11 @@ describe('session API', () => {
       expect(result.output).toContain('status: running');
       expect(result.output).toContain('http://localhost:4321');
     }
-    expect(events.at(-2)).toMatchObject({
+    expect(events.find((event) => event.type === 'assistant_text')).toMatchObject({
       type: 'assistant_text',
       text: 'The dev server is running at http://localhost:4321.',
     });
+    expect(events.at(-1)).toEqual({ type: 'done' });
 
     const listResponse = await fetch(`${baseUrl}/sessions/${session.id}/shells`);
     expect(listResponse.status).toBe(200);
