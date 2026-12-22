@@ -10,6 +10,7 @@ export const DEFAULT_TOOL_NAMES = [
   'update_plan',
   'list_dir',
   'read_file',
+  'grep',
   'write_file',
   'edit_file',
   'delete_path',
@@ -56,7 +57,7 @@ export function buildSystemPrompt(context: PromptContext = {}): string {
 - Follow existing conventions, read files before editing them, and make small complete edits.
 - Prefer edit_file for changes to existing files; use write_file for new files or intentional full rewrites.
 - Do not recreate files you already wrote or repeat tool calls that already succeeded. Build on the tool results you already have.
-- Search before reading when you do not know where something lives. Do not read files just in case.`);
+- Search before reading when you do not know where something lives: use grep first, then read only the files or matches you need. Do not read files just in case.`);
 
   sections.push(`# Guardrails
 - Prefer simple, minimal changes that fit the existing code.
@@ -77,7 +78,7 @@ export function buildSystemPrompt(context: PromptContext = {}): string {
 
   sections.push(`# Tool Usage
 - Available tools: ${toolNames.join(', ')}.
-- Prefer dedicated file tools for reading, listing, writing, and editing. Use the shell tool for commands such as tests, builds, git, or dev servers.
+- Prefer dedicated file tools for reading, listing, searching, writing, and editing. Use the shell tool for commands such as tests, builds, git, or dev servers.
 - Commands start in the project root and require user permission. If a command is still running after yield_ms you get status "running" and a shell id: read more with shell_output or stop it with shell_stop.
 - For servers, pass ready: { port } when you know the port, and report the URL or status from the output without waiting for the process to exit.
 - Never use &, nohup, disown, or setsid; backgrounding is automatic.`);

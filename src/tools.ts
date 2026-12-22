@@ -49,6 +49,8 @@ export interface ToolDef<Args = any> {
   example: string;
   needsPermission(args: Args): boolean;
   preview(args: Args): string;
+  /** Optional precondition checked before asking permission; a result short-circuits the call. */
+  precheck?(args: Args): Promise<ToolOutcome | null>;
   run(args: Args, context?: ToolRunContext): Promise<ToolOutcome>;
 }
 
@@ -57,6 +59,10 @@ export type ValidationResult =
   | { ok: false; output: string };
 
 export const READ_LIMIT = 20_000;
+export const LIST_LIMIT = 200;
+export const GREP_MATCH_LIMIT = 50;
+const GREP_LINE_LIMIT = 240;
+const GREP_IGNORED_DIRS = new Set(['node_modules', '.git', 'dist', 'coverage', '.next']);
 
 const PREVIEW_LINES = 15;
 const DIFF_SIDE_LINES = 6;
@@ -317,6 +323,51 @@ function countOccurrences(haystack: string, needle: string): number {
   return count;
 }
 
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Convert a small shell-style glob (`*`, `**`, `?`, `{a,b}`) to a RegExp. */
+function globToRegExp(glob: string): RegExp {
+  const pattern = glob.replace(/\\/g, '/');
+  let out = '^';
+  for (let index = 0; index < pattern.length; index += 1) {
+    const char = pattern[index]!;
+    if (char === '*') {
+      if (pattern[index + 1] === '*') {
+        index += 1;
+        if (pattern[index + 1] === '/') {
+          index += 1;
+          out += '(?:.*/)?';
+        } else {
+          out += '.*';
+        }
+      } else {
+        out += '[^/]*';
+      }
+    } else if (char === '?') {
+      out += '[^/]';
+    } else if (char === '{') {
+      const end = pattern.indexOf('}', index);
+      if (end > index) {
+        const choices = pattern
+          .slice(index + 1, end)
+          .split(',')
+          .map(escapeRegExp);
+        out += `(?:${choices.join('|')})`;
+        index = end;
+      } else {
+        out += '\\{';
+      }
+    } else {
+      out += escapeRegExp(char);
+    }
+  }
+  out += '$';
+  return new RegExp(out);
+}
+
+
 export interface ToolRegistry {
   list(): ToolDef[];
   names(): string[];
@@ -353,6 +404,16 @@ export function createToolRegistry(
 
   const readFileSchema = z.object({
     path: relativePath('File to read.'),
+  });
+
+  const grepSchema = z.object({
+    pattern: z.string().min(1).describe('Regular expression to search for.'),
+    path: relativePath('Directory to search.').default('.'),
+    glob: z
+      .string()
+      .min(1)
+      .optional()
+      .describe('Optional file glob filter, e.g. "*.ts" or "*.{ts,tsx}".'),
   });
 
   const writeFileSchema = z.object({
@@ -468,6 +529,7 @@ export function createToolRegistry(
     });
 
   const outputCursors = new Map<string, number>();
+  const readFiles = new Set<string>();
 
   const shellNotFound = (id: string, sessionId?: string): string => {
     const ids = shellManager.idsForSession(sessionId);
@@ -507,13 +569,13 @@ EXAMPLES:
     },
     {
       name: 'list_dir',
-      description: `List files and folders in a project directory. Returns one name per line; folders end with /.
+      description: `List files and folders in a project directory. Returns one name per line; folders end with /; results are capped at 200 entries.
 
 WHEN TO USE: orienting in an unfamiliar project, checking whether a file or folder exists.
-WHEN NOT TO USE: reading a known file (use read_file); searching text across files (use shell with rg or grep).
+WHEN NOT TO USE: reading a known file (use read_file); searching text across files (use grep).
 DO NOT USE FOR: reading file contents, modifying files, or running commands.
 
-USAGE: path is relative to the project root and defaults to ".".
+USAGE: path is relative to the project root and defaults to ".". Output stops after 200 entries with a visible truncation notice.
 EXAMPLES:
 - List the project root: list_dir({"path":"."})
 - List a folder: list_dir({"path":"src"})`,
@@ -536,7 +598,10 @@ EXAMPLES:
               return entry.name;
             })
             .sort();
-          return ok(names.join('\n'));
+          if (names.length <= LIST_LIMIT) return ok(names.join('\n'));
+          return ok(
+            `${names.slice(0, LIST_LIMIT).join('\n')}\n...[truncated: showing first ${LIST_LIMIT} of ${names.length} entries]`,
+          );
         } catch (error) {
           const code = errorCode(error);
           if (code === 'ENOENT') return fail(`Path not found: ${args.path}`);
@@ -550,7 +615,7 @@ EXAMPLES:
       description: `Read a UTF-8 text file from the project. Returns the file content; output is truncated after 20,000 characters with a visible notice.
 
 WHEN TO USE: viewing a file before editing it, checking configuration or source code, reading a file path named by the user.
-WHEN NOT TO USE: listing directories (use list_dir); searching across many files (use shell with rg or grep).
+WHEN NOT TO USE: listing directories (use list_dir); searching across many files (use grep).
 DO NOT USE FOR: writing or editing files, running commands, or guessing file contents.
 
 USAGE: path is relative to the project root, e.g. "src/index.ts". Read a file before using edit_file on it or overwriting it.
@@ -567,6 +632,7 @@ EXAMPLES:
           if (!safe.ok) return { ok: false, output: safe.output };
 
           const content = await fs.readFile(safe.target, 'utf8');
+          readFiles.add(safe.target);
           if (content.length <= READ_LIMIT) return ok(content);
 
           const notice = `\n...[truncated at ${READ_LIMIT} characters]`;
@@ -580,6 +646,99 @@ EXAMPLES:
       },
     },
     {
+      name: 'grep',
+      description: `Search file contents with a regular expression. Returns matching lines as "path:line: text"; results are capped at 50 matches.
+
+WHEN TO USE: finding where a symbol, string, or error message appears; locating candidate files before reading; checking references across a project.
+WHEN NOT TO USE: reading a known file (use read_file); listing a directory (use list_dir).
+DO NOT USE FOR: running shell commands, editing files, or scanning dependency/build directories (node_modules, .git, dist, coverage, .next are skipped).
+
+USAGE: pattern is a JavaScript regular expression. path is a directory relative to the project root (default "."). glob optionally filters files, e.g. "*.ts" or "*.{ts,tsx}". Matching stops after 50 matches; invalid regular expressions return an error.
+EXAMPLES:
+- Find a function: grep({"pattern":"function\\s+analyze","glob":"*.ts"})
+- Find a flag: grep({"pattern":"--limit"})
+- Search one folder: grep({"path":"src","pattern":"TODO"})`,
+      schema: grepSchema,
+      example: 'grep({"pattern":"TODO","glob":"*.ts"})',
+      needsPermission: () => false,
+      preview: () => '',
+      run: async (args: z.infer<typeof grepSchema>): Promise<ToolOutcome> => {
+        let matcher: RegExp;
+        try {
+          matcher = new RegExp(args.pattern);
+        } catch (error) {
+          return fail(`Invalid regular expression: ${errorMessage(error)}`);
+        }
+        try {
+          const safe = await resolveInsideProject(root, args.path);
+          if (!safe.ok) return { ok: false, output: safe.output };
+          const rootReal = await ensureRoot(root);
+
+          let isDirectory = false;
+          try {
+            isDirectory = (await fs.stat(safe.target)).isDirectory();
+          } catch (error) {
+            if (errorCode(error) === 'ENOENT') return fail(`Path not found: ${args.path}`);
+            throw error;
+          }
+          if (!isDirectory) return fail(`Not a directory: ${args.path}`);
+
+          const matches: string[] = [];
+          let totalMatches = 0;
+          const globPattern = args.glob?.replace(/\\/g, '/');
+          const globRegex = globPattern ? globToRegExp(globPattern) : null;
+          const globMatchesPath = globPattern?.includes('/') ?? false;
+          const walk = async (dir: string): Promise<void> => {
+            const entries = await fs.readdir(dir, { withFileTypes: true });
+            entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+            for (const entry of entries) {
+              const target = path.join(dir, entry.name);
+              if (entry.isSymbolicLink()) continue;
+              if (entry.isDirectory()) {
+                if (GREP_IGNORED_DIRS.has(entry.name)) continue;
+                await walk(target);
+                continue;
+              }
+              if (!entry.isFile()) continue;
+              const relative = path.relative(rootReal, target).split(path.sep).join('/');
+              if (globRegex) {
+                const candidate = globMatchesPath
+                  ? relative
+                  : relative.split('/').at(-1) ?? relative;
+                if (!globRegex.test(candidate)) continue;
+              }
+              let content: string;
+              try {
+                content = await fs.readFile(target, 'utf8');
+              } catch {
+                continue;
+              }
+              const lines = content.split(/\r?\n/);
+              for (let index = 0; index < lines.length; index += 1) {
+                const line = lines[index]!;
+                if (!matcher.test(line)) continue;
+                totalMatches += 1;
+                if (matches.length >= GREP_MATCH_LIMIT) continue;
+                const clipped =
+                  line.length > GREP_LINE_LIMIT ? `${line.slice(0, GREP_LINE_LIMIT)}…` : line;
+                matches.push(`${relative}:${index + 1}: ${clipped}`);
+              }
+            }
+          };
+          await walk(safe.target);
+          if (matches.length === 0) return ok('No matches found.');
+          if (totalMatches > matches.length) {
+            matches.push(
+              `...[truncated: showing first ${GREP_MATCH_LIMIT} of ${totalMatches} matches; narrow the pattern, path, or glob]`,
+            );
+          }
+          return ok(matches.join('\n'));
+        } catch (error) {
+          return fail(`Could not search "${args.path}": ${errorMessage(error)}`);
+        }
+      },
+    },
+    {
       name: 'write_file',
       description: `Create a new UTF-8 text file in the project, or intentionally replace an entire existing file. Returns a confirmation with character and line counts.
 
@@ -587,7 +746,7 @@ WHEN TO USE: creating a new file, or deliberately replacing an existing file who
 WHEN NOT TO USE: making a small change to an existing file (use edit_file); fixing a build or test error in a file you already wrote (read it, then use edit_file).
 DO NOT USE FOR: small edits, repeated identical rewrites, or recreating files you already wrote.
 
-USAGE: path is relative to the project root. content is the complete final file content. If a build or test fails after writing a file, use read_file and edit_file to fix it instead of writing the same content again.
+USAGE: path is relative to the project root. content is the complete final file content. If the file already has exactly this content, the call fails without writing. If a build or test fails after writing a file, use read_file and edit_file to fix it instead of writing the same content again.
 EXAMPLES:
 - Create a file: write_file({"path":"notes.txt","content":"hello\\n"})
 - Create nested source: write_file({"path":"src/main.ts","content":"export const ok = true;\\n"})`,
@@ -600,8 +759,21 @@ EXAMPLES:
           const safe = await resolveInsideProject(root, args.path);
           if (!safe.ok) return { ok: false, output: safe.output };
 
+          let existing: string | null = null;
+          try {
+            existing = await fs.readFile(safe.target, 'utf8');
+          } catch {
+            existing = null;
+          }
+          if (existing === args.content) {
+            return fail(
+              `File "${args.path}" already has exactly this content; nothing was written. Use read_file to inspect it and edit_file to make changes.`,
+            );
+          }
+
           await fs.mkdir(path.dirname(safe.target), { recursive: true });
           await fs.writeFile(safe.target, args.content, 'utf8');
+          readFiles.add(safe.target);
           const lineCount = args.content === '' ? 0 : args.content.replace(/\n$/, '').split('\n').length;
           return ok(`Wrote ${args.content.length} characters to ${args.path} (${lineCount} lines).`);
         } catch (error) {
@@ -619,7 +791,7 @@ WHEN TO USE: fixing compile/test errors, changing a small part of an existing fi
 WHEN NOT TO USE: creating a new file (use write_file); replacing a whole file intentionally (use write_file).
 DO NOT USE FOR: blind full-file rewrites, editing files before reading them, or guessing the current content.
 
-USAGE: path is relative to the project root. old must match exactly once, including whitespace and indentation; include surrounding context when needed. new is the replacement text. Read the file again if it changed outside your last edit.
+USAGE: path is relative to the project root. You must read the file (or create it with write_file) before editing it. old must match exactly once, including whitespace and indentation; include surrounding context when needed. new is the replacement text. Read the file again if it changed outside your last edit.
 EXAMPLES:
 - Update a line: edit_file({"path":"src/main.ts","old":"const port = 3000;","new":"const port = 8080;"})
 - Fix an import: edit_file({"path":"cmd/main.go","old":"import \\"fmt\\"","new":"import (\\n\\t\\"fmt\\"\\n)"})`,
@@ -628,6 +800,20 @@ EXAMPLES:
         'edit_file({"path":"hello.ts","old":"console.log(\'hello\')","new":"console.log(\'hello\', name)"})',
       needsPermission: () => true,
       preview: previewEdit,
+      precheck: async (args: z.infer<typeof editFileSchema>): Promise<ToolOutcome | null> => {
+        const safe = await resolveInsideProject(root, args.path);
+        if (!safe.ok) return { ok: false, output: safe.output };
+        try {
+          const stat = await fs.stat(safe.target);
+          if (!stat.isFile()) return null;
+        } catch {
+          return null;
+        }
+        if (!readFiles.has(safe.target)) {
+          return fail(`Read "${args.path}" with read_file before editing it.`);
+        }
+        return null;
+      },
       run: async (args: z.infer<typeof editFileSchema>): Promise<ToolOutcome> => {
         try {
           const safe = await resolveInsideProject(root, args.path);
@@ -641,6 +827,10 @@ EXAMPLES:
             if (code === 'ENOENT') return fail(`File not found: ${args.path}`);
             if (code === 'EISDIR') return fail(`Not a file: ${args.path}`);
             throw error;
+          }
+
+          if (!readFiles.has(safe.target)) {
+            return fail(`Read "${args.path}" with read_file before editing it.`);
           }
 
           const count = countOccurrences(content, args.old);
@@ -658,6 +848,7 @@ EXAMPLES:
           const index = content.indexOf(args.old);
           const updated = content.slice(0, index) + args.new + content.slice(index + args.old.length);
           await fs.writeFile(safe.target, updated, 'utf8');
+          readFiles.add(safe.target);
           return ok(`Edited ${args.path} (replaced 1 match).`);
         } catch (error) {
           return fail(`Could not edit "${args.path}": ${errorMessage(error)}`);
@@ -1082,6 +1273,14 @@ EXAMPLES:
     execute: async (name, rawArgs, context) => {
       const result = validate(name, rawArgs);
       if (!result.ok) return fail(result.output);
+      if (result.tool.precheck) {
+        try {
+          const prechecked = await result.tool.precheck(result.args);
+          if (prechecked) return prechecked;
+        } catch (error) {
+          return fail(`${result.tool.name} failed: ${errorMessage(error)}`);
+        }
+      }
       return runValidated(result.tool, result.args, context);
     },
     toOllamaTools: () =>

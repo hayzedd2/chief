@@ -5,6 +5,8 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   createToolRegistry,
+  GREP_MATCH_LIMIT,
+  LIST_LIMIT,
   READ_LIMIT,
   rejectsManualBackgrounding,
   SHELL_OUTPUT_LIMIT,
@@ -82,11 +84,12 @@ afterEach(async () => {
 });
 
 describe('tool registry', () => {
-  it('exposes the nine tools, permission flags, and Ollama tool schemas', () => {
+  it('exposes the ten tools, permission flags, and Ollama tool schemas', () => {
     expect(tools.names()).toEqual([
       'update_plan',
       'list_dir',
       'read_file',
+      'grep',
       'write_file',
       'edit_file',
       'delete_path',
@@ -97,6 +100,7 @@ describe('tool registry', () => {
     expect(tools.get('update_plan')?.needsPermission({})).toBe(false);
     expect(tools.get('list_dir')?.needsPermission({ path: '.' })).toBe(false);
     expect(tools.get('read_file')?.needsPermission({ path: 'a.ts' })).toBe(false);
+    expect(tools.get('grep')?.needsPermission({ pattern: 'x' })).toBe(false);
     expect(tools.get('write_file')?.needsPermission({ path: 'a.ts', content: 'x' })).toBe(true);
     expect(tools.get('edit_file')?.needsPermission({ path: 'a.ts', old: 'a', new: 'b' })).toBe(true);
     expect(tools.get('delete_path')?.needsPermission({ path: 'a.ts' })).toBe(true);
@@ -212,6 +216,104 @@ describe('list_dir', () => {
     expect(notDirectory.ok).toBe(false);
     expect(notDirectory.output).toContain('Not a directory');
   });
+
+  it('caps large directory listings with a truncation notice', async () => {
+    for (let index = 0; index < LIST_LIMIT + 5; index += 1) {
+      await writeFile(path.join(root, `file-${String(index).padStart(3, '0')}.txt`), '');
+    }
+    const result = await tools.execute('list_dir', { path: '.' });
+    expect(result.ok).toBe(true);
+    const lines = result.output.split('\n');
+    expect(lines).toHaveLength(LIST_LIMIT + 1);
+    expect(lines.at(-1)).toContain(`showing first ${LIST_LIMIT} of ${LIST_LIMIT + 5} entries`);
+  });
+});
+
+describe('grep', () => {
+  it('finds matching lines with paths and line numbers and skips ignored directories', async () => {
+    await mkdir(path.join(root, 'src'), { recursive: true });
+    await mkdir(path.join(root, 'node_modules', 'pkg'), { recursive: true });
+    await writeFile(path.join(root, 'src', 'app.ts'), 'const a = 1;\n// TODO fix\n');
+    await writeFile(path.join(root, 'src', 'app.test.ts'), '// TODO test\n');
+    await writeFile(path.join(root, 'src', 'notes.md'), 'TODO docs\n');
+    await writeFile(path.join(root, 'node_modules', 'pkg', 'index.ts'), '// TODO ignored\n');
+
+    const result = await tools.execute('grep', { pattern: 'TODO', glob: '*.ts' });
+    expect(result.ok).toBe(true);
+    expect(result.output.split('\n')).toEqual([
+      'src/app.test.ts:1: // TODO test',
+      'src/app.ts:2: // TODO fix',
+    ]);
+
+    const markdown = await tools.execute('grep', { pattern: 'TODO', glob: '*.md' });
+    expect(markdown).toEqual({ ok: true, output: 'src/notes.md:1: TODO docs' });
+  });
+
+  it('supports brace and recursive glob filters and optional path', async () => {
+    await mkdir(path.join(root, 'src', 'nested'), { recursive: true });
+    await writeFile(path.join(root, 'src', 'nested', 'a.tsx'), 'needle\n');
+    await writeFile(path.join(root, 'src', 'nested', 'b.js'), 'needle\n');
+    await writeFile(path.join(root, 'src', 'nested', 'c.ts'), 'needle\n');
+
+    const braces = await tools.execute('grep', {
+      pattern: 'needle',
+      path: 'src',
+      glob: '*.{ts,tsx}',
+    });
+    expect(braces.output.split('\n')).toEqual([
+      'src/nested/a.tsx:1: needle',
+      'src/nested/c.ts:1: needle',
+    ]);
+
+    const recursive = await tools.execute('grep', {
+      pattern: 'needle',
+      glob: '**/*.js',
+    });
+    expect(recursive).toEqual({ ok: true, output: 'src/nested/b.js:1: needle' });
+  });
+
+  it('caps matches at the limit and clips long lines', async () => {
+    const lines = Array.from({ length: GREP_MATCH_LIMIT + 7 }, (_, index) => `hit ${index}`);
+    await writeFile(path.join(root, 'many.txt'), lines.join('\n'));
+    const capped = await tools.execute('grep', { pattern: '^hit' });
+    const outputLines = capped.output.split('\n');
+    expect(outputLines).toHaveLength(GREP_MATCH_LIMIT + 1);
+    expect(outputLines[0]).toBe('many.txt:1: hit 0');
+    expect(outputLines.at(-1)).toContain(`showing first ${GREP_MATCH_LIMIT} of ${GREP_MATCH_LIMIT + 7} matches`);
+
+    await writeFile(path.join(root, 'long.txt'), `${'x'.repeat(500)} needle\n`);
+    const clipped = await tools.execute('grep', { pattern: 'needle', glob: 'long.txt' });
+    expect(clipped.output.length).toBeLessThan(320);
+    expect(clipped.output).toContain('…');
+  });
+
+  it('reports no matches, invalid regular expressions, and unsafe or missing paths', async () => {
+    await writeFile(path.join(root, 'file.txt'), 'hello\n');
+    expect(await tools.execute('grep', { pattern: 'missing' })).toEqual({
+      ok: true,
+      output: 'No matches found.',
+    });
+
+    const invalid = await tools.execute('grep', { pattern: '(' });
+    expect(invalid.ok).toBe(false);
+    expect(invalid.output).toContain('Invalid regular expression');
+
+    const missing = await tools.execute('grep', { pattern: 'x', path: 'nope' });
+    expect(missing.ok).toBe(false);
+    expect(missing.output).toContain('Path not found');
+
+    const notDirectory = await tools.execute('grep', { pattern: 'x', path: 'file.txt' });
+    expect(notDirectory.ok).toBe(false);
+    expect(notDirectory.output).toContain('Not a directory');
+
+    await writeFile(path.join(outside, 'secret.txt'), 'needle');
+    await symlink(path.join(outside, 'secret.txt'), path.join(root, 'leak.txt'));
+    const leak = await tools.execute('grep', { pattern: 'needle' });
+    expect(leak).toEqual({ ok: true, output: 'No matches found.' });
+    const outsidePath = await tools.execute('grep', { pattern: 'needle', path: '../' });
+    expect(outsidePath.ok).toBe(false);
+    expect(outsidePath.output).toContain('outside the project');
+  });
 });
 
 describe('read_file', () => {
@@ -315,6 +417,15 @@ describe('write_file', () => {
     );
   });
 
+  it('refuses to rewrite a file with content it already has', async () => {
+    await writeFile(path.join(root, 'same.txt'), 'same');
+    const result = await tools.execute('write_file', { path: 'same.txt', content: 'same' });
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain('already has exactly this content');
+    expect(result.output).toContain('read_file');
+    expect(result.output).toContain('edit_file');
+  });
+
   it('allows writes through an internal symlink but not through escaping or broken ones', async () => {
     await writeFile(path.join(root, 'inside.txt'), 'old');
     await symlink('inside.txt', path.join(root, 'alias.txt'));
@@ -377,6 +488,7 @@ describe('edit_file', () => {
       path.join(root, 'hello.ts'),
       "const greeting = 'hello';\nconsole.log(greeting);\n",
     );
+    await tools.execute('read_file', { path: 'hello.ts' });
 
     const preview = tools.get('edit_file')!.preview({
       path: 'hello.ts',
@@ -401,6 +513,7 @@ describe('edit_file', () => {
 
   it('treats replacement text literally and allows deleting text', async () => {
     await writeFile(path.join(root, 'literal.txt'), 'AAA');
+    await tools.execute('read_file', { path: 'literal.txt' });
     const literal = await tools.execute('edit_file', {
       path: 'literal.txt',
       old: 'AAA',
@@ -418,8 +531,38 @@ describe('edit_file', () => {
     expect(await readFile(path.join(root, 'literal.txt'), 'utf8')).toBe('');
   });
 
+  it('requires the file to be read or written before editing it', async () => {
+    await writeFile(path.join(root, 'unread.txt'), 'before\n');
+    const blocked = await tools.execute('edit_file', {
+      path: 'unread.txt',
+      old: 'before',
+      new: 'after',
+    });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.output).toContain('Read "unread.txt" with read_file before editing it');
+    expect(await readFile(path.join(root, 'unread.txt'), 'utf8')).toBe('before\n');
+
+    await tools.execute('read_file', { path: 'unread.txt' });
+    const allowed = await tools.execute('edit_file', {
+      path: 'unread.txt',
+      old: 'before',
+      new: 'after',
+    });
+    expect(allowed.ok).toBe(true);
+    expect(await readFile(path.join(root, 'unread.txt'), 'utf8')).toBe('after\n');
+
+    await tools.execute('write_file', { path: 'created.txt', content: 'fresh\n' });
+    const fromWrite = await tools.execute('edit_file', {
+      path: 'created.txt',
+      old: 'fresh',
+      new: 'updated',
+    });
+    expect(fromWrite.ok).toBe(true);
+  });
+
   it('requires old to match exactly once and tells the model to read the file again', async () => {
     await writeFile(path.join(root, 'hello.ts'), 'foo foo\n');
+    await tools.execute('read_file', { path: 'hello.ts' });
 
     const none = await tools.execute('edit_file', {
       path: 'hello.ts',

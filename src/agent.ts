@@ -556,47 +556,59 @@ export class Agent {
           } else {
             const tool = validation.tool;
             const parsedArgs = validation.args;
-            let allowed = true;
-
-            if (safeNeedsPermission(tool, parsedArgs) && !this.permissions.isAllowed(tool.name)) {
-              const preview = safePreview(tool, parsedArgs);
-              const decisionPromise = this.permissions.request({ id, name: tool.name, preview });
-              const finishPermission = startDebugActivity(runOptions.debug, 'permission', { id, tool: tool.name });
-              const requestEvent: AgentEvent = { type: 'permission_request', id, name: tool.name, preview };
-              persistEvent(requestEvent);
-              yield requestEvent;
-              let decision;
+            let prechecked: ToolOutcome | null = null;
+            if (tool.precheck) {
               try {
-                decision = await decisionPromise;
-                runOptions.debug?.('permission.decision', { id, decision });
-              } finally {
-                finishPermission();
+                prechecked = await tool.precheck(parsedArgs);
+              } catch (error) {
+                prechecked = { ok: false, output: `${tool.name} failed: ${errorMessage(error)}` };
               }
-              if (!signal?.aborted) {
-                persistEvent({ type: 'permission_decision', id, decision });
-              }
-              allowed = !signal?.aborted && decision !== 'deny';
             }
 
-            if (signal?.aborted) {
-              persistDone();
-              yield { type: 'done' };
-              return;
-            }
-
-            if (allowed) {
-              const finishTool = startDebugActivity(runOptions.debug, 'tool', { id, tool: name });
-              try {
-                outcome = await this.tools.runValidated(tool, parsedArgs, {
-                  signal,
-                  callId: id,
-                  ...(runOptions.session ? { sessionId: runOptions.session.sessionId } : {}),
-                });
-              } finally {
-                finishTool();
-              }
+            if (prechecked) {
+              outcome = prechecked;
             } else {
-              outcome = { ok: false, output: DENIED_MESSAGE };
+              let allowed = true;
+              if (safeNeedsPermission(tool, parsedArgs) && !this.permissions.isAllowed(tool.name)) {
+                const preview = safePreview(tool, parsedArgs);
+                const decisionPromise = this.permissions.request({ id, name: tool.name, preview });
+                const finishPermission = startDebugActivity(runOptions.debug, 'permission', { id, tool: tool.name });
+                const requestEvent: AgentEvent = { type: 'permission_request', id, name: tool.name, preview };
+                persistEvent(requestEvent);
+                yield requestEvent;
+                let decision;
+                try {
+                  decision = await decisionPromise;
+                  runOptions.debug?.('permission.decision', { id, decision });
+                } finally {
+                  finishPermission();
+                }
+                if (!signal?.aborted) {
+                  persistEvent({ type: 'permission_decision', id, decision });
+                }
+                allowed = !signal?.aborted && decision !== 'deny';
+              }
+
+              if (signal?.aborted) {
+                persistDone();
+                yield { type: 'done' };
+                return;
+              }
+
+              if (allowed) {
+                const finishTool = startDebugActivity(runOptions.debug, 'tool', { id, tool: name });
+                try {
+                  outcome = await this.tools.runValidated(tool, parsedArgs, {
+                    signal,
+                    callId: id,
+                    ...(runOptions.session ? { sessionId: runOptions.session.sessionId } : {}),
+                  });
+                } finally {
+                  finishTool();
+                }
+              } else {
+                outcome = { ok: false, output: DENIED_MESSAGE };
+              }
             }
           }
 

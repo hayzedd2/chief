@@ -189,6 +189,7 @@ describe('Agent configuration', () => {
       'update_plan',
       'list_dir',
       'read_file',
+      'grep',
       'write_file',
       'edit_file',
       'delete_path',
@@ -312,7 +313,7 @@ describe('Agent tool loop', () => {
         { role: 'assistant', content: 'Done.' },
       ],
     })) {}
-    expect(client.requests[0]?.tools).toHaveLength(9);
+    expect(client.requests[0]?.tools).toHaveLength(10);
     expect(client.requests[0]?.messages).toEqual([
       { role: 'system', content: buildSystemPrompt() },
       { role: 'user', content: 'Inspect secret-project.ts' },
@@ -601,6 +602,7 @@ describe('Agent guards and session log', () => {
 
   it('treats arguments with differently ordered keys as the same call', async () => {
     const { agent } = makeAgent([
+      { tool_calls: [{ name: 'read_file', arguments: { path: 'hello.ts' } }] },
       {
         tool_calls: [
           {

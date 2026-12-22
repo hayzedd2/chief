@@ -12,9 +12,10 @@ In plain terms: you tell Chief what you want, it reads the project, proposes cha
 - **Get replies quickly.** Streamed text is batched before rendering, older messages are not redrawn as new text arrives, and code blocks are syntax-highlighted once a reply finishes streaming. The base system prompt and tool definitions stay consistent to support Ollama's prompt cache.
 - **Browse your project files.** A side panel shows the project's file tree, lets you preview files with syntax highlighting, refresh the listing, and attach files to your message with the paperclip button or by typing `@`. Slash commands like `/new`, `/think`, and `/files` are built into the composer.
 - **Plan multi-step work.** For larger tasks the model can call `update_plan` to keep a short task list with one step in progress at a time. The plan appears as a card in the transcript, updates in place as work progresses, and is included in the system prompt so the model stays on track.
+- **Search and read efficiently.** `grep` finds matching lines across the project without needing approval, skipping `node_modules`, `.git`, and build output. `read_file` reads a known file, and `list_dir` lists a folder.
 - **Make safe, visible edits.** `write_file`, `edit_file`, and `delete_path` require your approval. File tools are locked inside the chosen project folder, so paths with `../` or absolute paths outside the project are rejected. Changes are shown as syntax-highlighted code and diffs.
 - **Run commands and dev servers.** The shell tools can run one-off commands and long-running processes such as dev servers. Running shells appear in a floating chip above the composer; clicking it opens a popover with live logs, uptime, a Stop button, and an Open button for localhost URLs. When a shell stops or crashes, a notice appears under the reply.
-- **Ask before acting.** Every permission prompt offers three choices: allow once, always allow that tool for this session, or deny. If you deny, the model is told `"User denied this action."` and can try another approach. `list_dir`, `read_file`, `shell_output`, and `shell_stop` never need approval.
+- **Ask before acting.** Every permission prompt offers three choices: allow once, always allow that tool for this session, or deny. If you deny, the model is told `"User denied this action."` and can try another approach. `list_dir`, `grep`, `read_file`, `update_plan`, `shell_output`, and `shell_stop` never need approval.
 - **Debug if you need to.** Every raw model response is written to `logs/session-<timestamp>.jsonl`.
 
 ## Requirements
@@ -101,8 +102,10 @@ The `shell` tool runs commands with `/bin/sh -c` from the project folder. It is 
 
 ## Limits and safeguards
 
+- `list_dir` stops after 200 entries; `grep` stops after 50 matches and clips very long lines.
 - `read_file` stops after 20,000 characters.
-- `edit_file` requires the old text to match exactly once; otherwise the model is told to read the file again.
+- `edit_file` requires the file to be read (or created by `write_file`) first, and the old text to match exactly once; otherwise the model is told to read the file again.
+- `write_file` refuses to rewrite a file with content it already has, and points the model to `read_file` and `edit_file`.
 - `update_plan` accepts 1–12 steps and rejects plans with more than one `in_progress` step.
 - Before changing a project, Chief detects its real verification commands (`go test`, `go build`, `npm run typecheck`, `npm test`, `npm run build`, and similar scripts) and tells the model to run them and report exact results instead of claiming unverified success.
 - Invalid tool arguments produce a readable error that includes a valid example call.
