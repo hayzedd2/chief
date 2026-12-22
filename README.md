@@ -139,11 +139,11 @@ estimates and tool counts without request contents.
 ### Model context
 
 Chief keeps the full transcript in SQLite and builds a smaller view for each
-model request. Older large file writes are summarized with their paths and
-results, and older turns are excerpted when the estimated input exceeds
-12,000 tokens. Recent tool exchanges remain available where the budget allows.
-The estimate uses character counts and is approximate. A large current prompt
-can still exceed the target.
+model request. File writes stay intact while the estimated input fits within
+12,000 tokens. Once it exceeds that target, older large writes are summarized
+with their paths and results (so the model knows those files already exist),
+and then older turns are excerpted. The estimate uses character counts and is
+approximate. A large current prompt can still exceed the target.
 
 Project snapshots are never automatically added to model requests. Explicit requests such as
 `Do not use tools` prevent tool execution for that run. The

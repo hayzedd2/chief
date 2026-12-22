@@ -12,7 +12,7 @@ function writeExchange(path: string): Message[] {
 }
 
 describe('model context', () => {
-  it('summarizes old completed writes without modifying the stored transcript', () => {
+  it('keeps completed file writes intact while they fit in the budget', () => {
     const messages: Message[] = [
       { role: 'system', content: 'System' }, { role: 'user', content: 'Build it' },
       ...writeExchange('old.ts'), ...writeExchange('recent.ts'), ...writeExchange('latest.ts'),
@@ -20,10 +20,25 @@ describe('model context', () => {
     const original = structuredClone(messages);
     const result = compactModelContext(messages, 0, 100_000);
     expect(messages).toEqual(original);
-    expect(result.compactedGroups).toBe(1);
-    expect(result.messages[2]?.content).toContain('old.ts');
-    expect(result.messages[2]?.tool_calls).toBeUndefined();
-    expect(result.messages[3]?.tool_calls?.[0]?.function.name).toBe('write_file');
+    expect(result.compactedGroups).toBe(0);
+    expect(result.messages).toEqual(messages);
+    expect(result.estimatedTokens).toBe(result.originalTokens);
+  });
+
+  it('summarizes old completed writes once the budget is exceeded without modifying stored messages', () => {
+    const messages: Message[] = [
+      { role: 'system', content: 'System' }, { role: 'user', content: 'Build it' },
+      ...writeExchange('old.ts'), ...writeExchange('recent.ts'), ...writeExchange('latest.ts'),
+    ];
+    const original = structuredClone(messages);
+    const result = compactModelContext(messages, 0, 10_000);
+    expect(messages).toEqual(original);
+    expect(result.compactedGroups).toBeGreaterThan(0);
+    const summarized = result.messages.find(
+      (message) => message.content.includes('old.ts') && !message.tool_calls,
+    );
+    expect(summarized?.content).toContain('do not repeat');
+    expect(result.messages.at(-2)?.tool_calls?.[0]?.function.name).toBe('write_file');
     expect(result.estimatedTokens).toBeLessThan(result.originalTokens);
   });
 

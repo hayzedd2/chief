@@ -2,7 +2,6 @@ import type { Message } from 'ollama';
 
 /** Approximate input budget, leaving room in the 16K window for generation. */
 export const INPUT_TOKEN_BUDGET = 12_000;
-const RECENT_TOOL_GROUPS = 2;
 const SUMMARY_CHARS = 3_000;
 
 /** A conservative estimate for mixed prose and source code, not a tokenizer. */
@@ -54,7 +53,7 @@ export function compactModelContext(
       `${result.tool_name ?? 'tool'}: ${clip(String(result.content ?? ''), 400)}`,
     );
     const text = [
-      'Completed tool activity (summary; read files again if full contents are needed).',
+      'Completed tool activity (already executed; do not repeat these calls or rewrite files from memory; use read_file if you need current contents):',
       callDescription(assistant!),
       ...descriptions,
       ...(assistant!.content ? [clip(String(assistant!.content), 400)] : []),
@@ -62,19 +61,25 @@ export function compactModelContext(
     group.messages = [{ role: 'assistant', content: text }];
     group.collapsed = true;
   };
-  for (const group of toolGroups.slice(0, Math.max(0, toolGroups.length - RECENT_TOOL_GROUPS))) {
-    const calls = group.messages[0]?.tool_calls ?? [];
-    if (calls.some((call) =>
-      ['write_file', 'edit_file'].includes(call.function.name) &&
-      JSON.stringify(call.function.arguments).length > 1200
-    )) collapse(group);
-  }
   const flatten = () => groups.flatMap((group) => group.messages);
   const size = () => estimateTokens(flatten()) + toolSchemaTokens;
   if (size() > budget) {
+    // Keep earlier file writes intact while they fit. Only summarize old tool
+    // activity once the request actually exceeds the input budget, otherwise
+    // the model forgets files it just created and starts rewriting them.
     for (const group of toolGroups) {
-      if (!group.collapsed) collapse(group);
       if (size() <= budget) break;
+      if (group.collapsed) continue;
+      const calls = group.messages[0]?.tool_calls ?? [];
+      const largeMutation = calls.some((call) =>
+        ['write_file', 'edit_file'].includes(call.function.name) &&
+        JSON.stringify(call.function.arguments).length > 1200
+      );
+      if (largeMutation) collapse(group);
+    }
+    for (const group of toolGroups) {
+      if (size() <= budget) break;
+      if (!group.collapsed) collapse(group);
     }
   }
 
