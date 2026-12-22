@@ -5,11 +5,9 @@ import type { DebugLog } from './debug.js';
 /** Maximum characters kept in memory for a shell's output ring buffer. */
 export const SHELL_OUTPUT_BUFFER_LIMIT = 1_048_576;
 /** Maximum characters returned to the model for a single shell result. */
-export const SHELL_OUTPUT_LIMIT = 12_000;
-/** Head portion kept when model-facing output is truncated. */
-export const SHELL_OUTPUT_HEAD_CHARS = 2_000;
+export const SHELL_OUTPUT_LIMIT = 5_000;
 /** Tail portion kept when model-facing output is truncated. */
-export const SHELL_OUTPUT_TAIL_CHARS = 10_000;
+export const SHELL_OUTPUT_TAIL_CHARS = 5_000;
 /** Maximum characters exposed in ShellInfo.output (API tail). */
 export const SHELL_OUTPUT_INFO_TAIL_CHARS = 12_000;
 
@@ -217,9 +215,9 @@ export class OutputBuffer {
 }
 
 /**
- * Format output for the model: at most the first 2,000 characters, an omitted
- * marker, and the last 10,000 characters. `extraOmitted` accounts for output
- * that was already dropped from the ring buffer.
+ * Format output for the model: keep the last 5,000 characters with an omitted
+ * marker, because errors usually live at the end. `extraOmitted` accounts for
+ * output that was already dropped from the ring buffer.
  */
 export function formatModelOutput(
   text: string,
@@ -228,15 +226,11 @@ export function formatModelOutput(
   const total = text.length + extraOmitted;
   if (total <= SHELL_OUTPUT_LIMIT) return text;
 
-  if (text.length <= SHELL_OUTPUT_LIMIT) {
-    return `...(${extraOmitted} characters omitted)...\n${text}`;
-  }
-
-  const head = text.slice(0, SHELL_OUTPUT_HEAD_CHARS);
-  const tail = text.slice(text.length - SHELL_OUTPUT_TAIL_CHARS);
-  const omitted = extraOmitted + (text.length - head.length - tail.length);
-  const separator = '\n';
-  return `${head}${separator}...(${omitted} characters omitted)...${separator}${tail}`;
+  const tail = text.length > SHELL_OUTPUT_LIMIT
+    ? text.slice(text.length - SHELL_OUTPUT_TAIL_CHARS)
+    : text;
+  const omitted = total - tail.length;
+  return `...(${omitted} characters omitted)...\n${tail}`;
 }
 
 /** Incremental ANSI escape sequence stripper that tolerates split chunks. */

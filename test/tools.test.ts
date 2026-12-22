@@ -333,11 +333,11 @@ describe('read_file', () => {
 
     expect(await tools.execute('read_file', { path: 'hello.ts' })).toEqual({
       ok: true,
-      output: '1: console.log("hello");\n2: ',
+      output: '1: console.log("hello");',
     });
     expect(await tools.execute('read_file', { path: 'alias.ts' })).toEqual({
       ok: true,
-      output: '1: console.log("hello");\n2: ',
+      output: '1: console.log("hello");',
     });
   });
 
@@ -1121,13 +1121,13 @@ describe('shell', () => {
     expect(state.output).toContain('status: stopped');
   });
 
-  it('truncates large output to a head, omission marker, and tail', async () => {
+  it('truncates large output to an omission marker and the tail', async () => {
     const result = await tools.execute('shell', {
       command: "node -e \"process.stdout.write('a'.repeat(40000))\"",
     });
     expect(result.ok).toBe(true);
     expect(result.output).toContain('characters omitted');
-    expect(result.output).toContain('28000 characters omitted');
+    expect(result.output).toContain(`${40000 - SHELL_OUTPUT_LIMIT} characters omitted`);
     expect(result.output.length).toBeLessThan(SHELL_OUTPUT_LIMIT + 100);
   });
 

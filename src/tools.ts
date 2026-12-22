@@ -702,7 +702,11 @@ EXAMPLES:
 
           const content = await fs.readFile(safe.target, 'utf8');
           readFiles.add(safe.target);
-          const lines = content.split('\n');
+          const splitLines = content.split('\n');
+          const lines =
+            content.endsWith('\n') && splitLines.length > 1
+              ? splitLines.slice(0, -1)
+              : splitLines;
           const start = (args.offset ?? 1) - 1;
           if (start > 0 && start >= lines.length) {
             return fail(`Offset ${args.offset} is beyond the end of ${args.path} (${lines.length} lines).`);
