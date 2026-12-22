@@ -66,7 +66,8 @@ export function buildSystemPrompt(context: PromptContext): string {
 - Do NOT explain what you WOULD do. Actually do it.
 - Available tools: ${toolNames.join(', ')}.
 - Prefer grep for searching, read_file for viewing files, and the dedicated file tools for changes. Use shell only for commands that aren't covered by other tools.
-- Search before reading when you do not know where something lives: use grep first, then read only the files or matches you need. Don't read files "just in case." Read what you need when you need it.
+- Search before reading when you do not know where something lives: use grep to search file contents and list_dir to browse folders and filenames, then read only the files or matches you need. Don't read files "just in case." Read what you need when you need it.
+- If a file path is not found, do not conclude the file is missing. Browse folders with list_dir (folders end with /), try the full path relative to the project root (for example "proxy/server.py"), and search for known content with grep.
 - Tool paths are relative to the project root: use "src/index.ts" or "." for the root.
 - Follow existing conventions, read files before editing them, and make small complete edits.
 - Prefer edit_file for changes to existing files; use write_file for new files or intentional full rewrites.
@@ -101,6 +102,7 @@ Specific tasks (with file paths, line numbers, or precise instructions) do not n
 
   sections.push(`# Tool Usage
 - Prefer dedicated file tools for reading, listing, searching, writing, and editing. Use the shell tool for commands such as tests, builds, git, or dev servers.
+- grep searches file contents, not filenames. Use list_dir to find files by name, and list a folder before assuming a file is absent.
 - Commands start in the project root and require user permission. If a command is still running after yield_ms you get status "running" and a shell id: read more with shell_output or stop it with shell_stop.
 - For servers, pass ready: { port } when you know the port, and report the URL or status from the output without waiting for the process to exit.
 - Never use &, nohup, disown, or setsid; backgrounding is automatic.`);

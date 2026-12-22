@@ -392,6 +392,62 @@ function globToRegExp(glob: string): RegExp {
 }
 
 
+const MISSING_SEARCH_IGNORED_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.next',
+  'dist',
+  'coverage',
+  '.turbo',
+  '.cache',
+]);
+
+/** Find same-named files elsewhere in the project to help recover from a wrong root-relative path. */
+async function suggestFilesByBasename(projectRoot: string, requestedPath: string): Promise<string[]> {
+  const wanted = path.basename(requestedPath.replace(/\\/g, '/'));
+  if (!wanted) return [];
+  const rootReal = await ensureRoot(projectRoot);
+  const matches: string[] = [];
+  let visited = 0;
+  const walk = async (dir: string, depth: number): Promise<void> => {
+    if (depth > 8 || matches.length >= 5 || visited > 5000) return;
+    let entries;
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of entries) {
+      if (matches.length >= 5 || visited > 5000) break;
+      visited += 1;
+      const target = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory()) {
+        if (!MISSING_SEARCH_IGNORED_DIRS.has(entry.name)) await walk(target, depth + 1);
+        continue;
+      }
+      if (entry.isFile() && entry.name === wanted) {
+        const relative = path.relative(rootReal, target).split(path.sep).join('/');
+        if (relative !== requestedPath.replace(/\\/g, '/') && !matches.includes(relative)) {
+          matches.push(relative);
+        }
+      }
+    }
+  };
+  await walk(rootReal, 0);
+  return matches;
+}
+
+async function missingFileOutput(projectRoot: string, requestedPath: string): Promise<string> {
+  const base = `File not found: ${requestedPath}. Paths are relative to the project root.`;
+  const suggestions = await suggestFilesByBasename(projectRoot, requestedPath);
+  if (suggestions.length > 0) {
+    return `${base} Found files with the same name: ${suggestions.join(', ')}. Retry with the full relative path.`;
+  }
+  return `${base} Use list_dir to browse folders or grep to locate the file, then retry with the full relative path (for example "proxy/server.py").`;
+}
+
 export interface ToolRegistry {
   list(): ToolDef[];
   names(): string[];
@@ -643,7 +699,7 @@ WHEN TO USE: orienting in an unfamiliar project, checking whether a file or fold
 WHEN NOT TO USE: reading a known file (use read_file); searching text across files (use grep).
 DO NOT USE FOR: reading file contents, modifying files, or running commands.
 
-USAGE: path is relative to the project root and defaults to ".". Output stops after 200 entries with a visible truncation notice.
+USAGE: path is relative to the project root and defaults to ".". Folders end with /; pass a folder path back to list_dir to see its contents. Output stops after 200 entries with a visible truncation notice.
 EXAMPLES:
 - List the project root: list_dir({"path":"."})
 - List a folder: list_dir({"path":"src"})`,
@@ -727,7 +783,7 @@ EXAMPLES:
           return ok(output);
         } catch (error) {
           const code = errorCode(error);
-          if (code === 'ENOENT') return fail(`File not found: ${args.path}`);
+          if (code === 'ENOENT') return fail(await missingFileOutput(root, args.path));
           if (code === 'EISDIR') return fail(`Not a file: ${args.path}`);
           return fail(`Could not read "${args.path}": ${errorMessage(error)}`);
         }
@@ -735,17 +791,17 @@ EXAMPLES:
     },
     {
       name: 'grep',
-      description: `Search file contents with a regular expression. Returns matching lines as "path:line: text"; results are capped at 50 matches.
+      description: `Search file CONTENTS with a regular expression (NOT file names). Returns matching lines as "path:line: text"; results are capped at 50 matches.
 
-WHEN TO USE: finding where a symbol, string, or error message appears; locating candidate files before reading; checking references across a project.
-WHEN NOT TO USE: reading a known file (use read_file); listing a directory (use list_dir).
-DO NOT USE FOR: running shell commands, editing files, or scanning dependency/build directories (node_modules, .git, dist, coverage, .next are skipped).
+WHEN TO USE: finding where a symbol, string, or error message appears inside files; locating candidate files that contain a known text pattern; checking references across a project.
+WHEN NOT TO USE: finding a file by its name (use list_dir to browse folders); reading a known file (use read_file); listing a directory (use list_dir).
+DO NOT USE FOR: running shell commands, editing files, matching file names, or scanning dependency/build directories (node_modules, .git, dist, coverage, .next are skipped).
 
-USAGE: pattern is a JavaScript regular expression. path is a directory relative to the project root (default "."). glob optionally filters files, e.g. "*.ts" or "*.{ts,tsx}". Matching stops after 50 matches; invalid regular expressions return an error.
+USAGE: pattern matches text inside file contents, not filenames. To locate a file by name, list its folder with list_dir and pass the folder path; folders end with /. path is a directory relative to the project root (default "."). glob optionally filters files, e.g. "*.ts" or "*.{ts,tsx}". Matching stops after 50 matches; invalid regular expressions return an error.
 EXAMPLES:
 - Find a function: grep({"pattern":"function\\s+analyze","glob":"*.ts"})
 - Find a flag: grep({"pattern":"--limit"})
-- Search one folder: grep({"path":"src","pattern":"TODO"})`,
+- Search a nested folder: grep({"path":"proxy","pattern":"BaseHTTPRequestHandler"})`,
       schema: grepSchema,
       example: 'grep({"pattern":"TODO","glob":"*.ts"})',
       needsPermission: () => false,
@@ -814,7 +870,11 @@ EXAMPLES:
             }
           };
           await walk(safe.target);
-          if (matches.length === 0) return ok('No matches found.');
+          if (matches.length === 0) {
+            return ok(
+              'No matches found. grep searches file contents, not file names; use list_dir to browse folders for a file name.',
+            );
+          }
           if (totalMatches > matches.length) {
             matches.push(
               `...[truncated: showing first ${GREP_MATCH_LIMIT} of ${totalMatches} matches; narrow the pattern, path, or glob]`,
@@ -1001,7 +1061,7 @@ EXAMPLES:
             content = await fs.readFile(safe.target, 'utf8');
           } catch (error) {
             const code = errorCode(error);
-            if (code === 'ENOENT') return fail(`File not found: ${args.path}`);
+            if (code === 'ENOENT') return fail(await missingFileOutput(root, args.path));
             if (code === 'EISDIR') return fail(`Not a file: ${args.path}`);
             throw error;
           }

@@ -299,10 +299,10 @@ describe('grep', () => {
 
   it('reports no matches, invalid regular expressions, and unsafe or missing paths', async () => {
     await writeFile(path.join(root, 'file.txt'), 'hello\n');
-    expect(await tools.execute('grep', { pattern: 'missing' })).toEqual({
-      ok: true,
-      output: 'No matches found.',
-    });
+    const none = await tools.execute('grep', { pattern: 'missing' });
+    expect(none.ok).toBe(true);
+    expect(none.output).toContain('No matches found.');
+    expect(none.output).toContain('file contents, not file names');
 
     const invalid = await tools.execute('grep', { pattern: '(' });
     expect(invalid.ok).toBe(false);
@@ -319,7 +319,8 @@ describe('grep', () => {
     await writeFile(path.join(outside, 'secret.txt'), 'needle');
     await symlink(path.join(outside, 'secret.txt'), path.join(root, 'leak.txt'));
     const leak = await tools.execute('grep', { pattern: 'needle' });
-    expect(leak).toEqual({ ok: true, output: 'No matches found.' });
+    expect(leak.ok).toBe(true);
+    expect(leak.output).toContain('No matches found.');
     const outsidePath = await tools.execute('grep', { pattern: 'needle', path: '../' });
     expect(outsidePath.ok).toBe(false);
     expect(outsidePath.output).toContain('outside the project');
@@ -403,7 +404,9 @@ describe('read_file', () => {
     }
 
     const missing = await tools.execute('read_file', { path: 'missing.txt' });
-    expect(missing).toEqual({ ok: false, output: 'File not found: missing.txt' });
+    expect(missing.ok).toBe(false);
+    expect(missing.output).toContain('File not found: missing.txt');
+    expect(missing.output).toContain('list_dir');
 
     const directory = await tools.execute('read_file', { path: 'folder' });
     expect(directory).toEqual({ ok: false, output: 'Not a file: folder' });
@@ -625,7 +628,8 @@ describe('edit_file', () => {
       old: 'a',
       new: 'b',
     });
-    expect(missing).toEqual({ ok: false, output: 'File not found: missing.ts' });
+    expect(missing.ok).toBe(false);
+    expect(missing.output).toContain('File not found: missing.ts');
 
     const directory = await tools.execute('edit_file', { path: 'folder', old: 'a', new: 'b' });
     expect(directory).toEqual({ ok: false, output: 'Not a file: folder' });
@@ -1271,5 +1275,17 @@ describe('tool registry extensibility', () => {
     expect(tools.unregister('now')).toBe(false);
     expect(tools.names()).not.toContain('now');
     expect((await tools.execute('now', {})).output).toContain('Unknown tool "now"');
+  });
+});
+
+describe('missing file recovery hints', () => {
+  it('suggests same-named files in subdirectories when read_file is given a root-relative path', async () => {
+    await mkdir(path.join(root, 'proxy'), { recursive: true });
+    await writeFile(path.join(root, 'proxy', 'server.py'), 'print("hi")\n');
+    const result = await tools.execute('read_file', { path: 'server.py' });
+    expect(result.ok).toBe(false);
+    expect(result.output).toContain('File not found: server.py');
+    expect(result.output).toContain('Found files with the same name: proxy/server.py');
+    expect(result.output).toContain('Retry with the full relative path');
   });
 });
