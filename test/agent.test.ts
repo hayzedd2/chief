@@ -7,6 +7,7 @@ import {
   Agent,
   DENIED_MESSAGE,
   KEEP_ALIVE,
+  MAX_ITERATIONS,
   NUM_CTX,
   TEMPERATURE,
   buildSystemPrompt,
@@ -202,6 +203,8 @@ describe('Agent configuration', () => {
     expect(messages[0]?.content).not.toContain('./workspace');
     expect(messages[1]).toEqual({ role: 'user', content: 'Do the thing' });
     expect(buildSystemPrompt()).toContain('relative to the project root');
+    expect(buildSystemPrompt()).toContain('Do not recreate files you already wrote');
+    expect(MAX_ITERATIONS).toBe(50);
   });
 
   it('streams assistant text deltas before the final assistant message', async () => {
@@ -595,6 +598,41 @@ describe('Agent guards and session log', () => {
     expect(events.at(-2)).toEqual({ type: 'assistant_text', text: 'Finished.' });
     expect(events.at(-1)).toEqual({ type: 'done' });
     expect(client.requests).toHaveLength(13);
+  });
+
+  it('keeps earlier file writes in the model context while they fit the budget', async () => {
+    const firstContent = 'a'.repeat(6_000);
+    const secondContent = 'b'.repeat(6_000);
+    const thirdContent = 'c'.repeat(6_000);
+    const { agent, client } = makeAgent([
+      { tool_calls: [{ name: 'write_file', arguments: { path: 'a.txt', content: firstContent } }] },
+      { tool_calls: [{ name: 'write_file', arguments: { path: 'b.txt', content: secondContent } }] },
+      { tool_calls: [{ name: 'write_file', arguments: { path: 'c.txt', content: thirdContent } }] },
+      { content: 'Done.' },
+    ]);
+
+    const events = await collect(agent, 'Create the files', () => 'allow_always');
+    expect(events.at(-2)).toEqual({ type: 'assistant_text', text: 'Done.' });
+    expect(client.requests).toHaveLength(4);
+    const context = JSON.stringify(client.requests[3]!.messages);
+    expect(context).toContain(firstContent);
+    expect(context).toContain(secondContent);
+    expect(context).toContain(thirdContent);
+  });
+
+  it('stops after the safety iteration limit without a final answer', async () => {
+    const { agent, client } = makeAgent([
+      ...Array.from({ length: 5 }, (_, index) => ({
+        tool_calls: [{ name: 'list_dir', arguments: { path: `missing-${index}` } }],
+      })),
+    ], { maxIterations: 3 });
+    const events = await collect(agent, 'Never finish');
+    expect(events.at(-2)).toMatchObject({
+      type: 'error',
+      message: expect.stringContaining('3 iterations'),
+    });
+    expect(events.at(-1)).toEqual({ type: 'done' });
+    expect(client.requests).toHaveLength(3);
   });
 
   it('keeps thinking out of assistant_text and logs it in the session file', async () => {

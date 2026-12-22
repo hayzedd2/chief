@@ -510,7 +510,7 @@ export function createToolRegistry(
     {
       name: 'write_file',
       description:
-        'Create or overwrite a UTF-8 text file in the current project. Use a path like "src/index.ts". Provide the complete file content.',
+        'Create a new UTF-8 text file in the current project, or overwrite an existing file only for an intentional full rewrite. Use edit_file for small changes to existing files. Use a path like "src/index.ts" and provide the complete file content.',
       schema: writeFileSchema,
       example: 'write_file({"path":"hello.ts","content":"console.log(\'hello\')\\n"})',
       needsPermission: () => true,

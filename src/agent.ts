@@ -20,6 +20,7 @@ import {
 } from './tools.js';
 
 export const DEFAULT_MODEL = 'qwen3.5:4b';
+export const MAX_ITERATIONS = 50;
 export const NUM_CTX = 16_384;
 export const TEMPERATURE = 0.2;
 /** Keep the model loaded between requests so the next reply does not wait for a cold start. */
@@ -35,11 +36,13 @@ export function buildSystemPrompt(): string {
     'You are Chief, a helpful coding agent.',
     'Answer general questions directly. For project tasks, inspect relevant files with tools before making assumptions.',
     'Tool paths are relative to the project root: use "src/index.ts" or "." for the root.',
-    'Follow existing conventions, read files before editing them, and make small complete edits.',
+    'Follow existing conventions, read files before editing them, and make small complete edits. Prefer edit_file for changes to existing files; use write_file for new files or intentional full rewrites.',
+    'Do not recreate files you already wrote or repeat tool calls that already succeeded. Build on the tool results you already have.',
     'Use the shell tool to run commands such as tests, builds, git, or dev servers when needed. Commands start in the project root and require user permission. If a command is still running after yield_ms you get status "running" and a shell id: read more with shell_output or stop it with shell_stop. For servers, pass ready: { port } when you know the port, and report the URL or status from the output without waiting for the process to exit. Never use &, nohup, disown, or setsid; backgrounding is automatic. Never claim a command succeeded unless its tool result says it did.',
     'Use the tools to inspect, change, or delete files; never claim an action succeeded unless its tool result says it did.',
     'If a tool result says "User denied this action.", say the action was not performed because permission was denied.',
-    'If a tool reports an error, explain it briefly. When finished, say what you did.',
+    'If a tool reports an error, explain it briefly and fix it if needed.',
+    'When the task is complete, stop calling tools and give a concise summary of what you did and how you verified it.',
   ].join('\n');
 }
 
@@ -93,6 +96,7 @@ export interface AgentOptions {
   client?: ChatClient;
   think?: boolean;
   logDir?: string;
+  maxIterations?: number;
   shells?: ShellManager;
 }
 
@@ -158,6 +162,7 @@ export class Agent {
   readonly tools: ToolRegistry;
   readonly permissions: PermissionManager;
   readonly think: boolean;
+  readonly maxIterations: number;
   readonly sessionLogPath: string;
 
   private readonly client: ChatClient;
@@ -166,6 +171,7 @@ export class Agent {
     this.model =
       options.model?.trim() || process.env.OLLAMA_MODEL?.trim() || DEFAULT_MODEL;
     this.think = options.think ?? readThinkFlag(process.env.CHIEF_THINK);
+    this.maxIterations = Math.max(1, Math.floor(options.maxIterations ?? MAX_ITERATIONS));
     this.projectRoot = path.resolve(options.projectRoot ?? defaultProjectRoot());
     this.tools = createToolRegistry(this.projectRoot, { shells: options.shells });
     this.permissions = options.permissions ?? new PermissionManager();
@@ -254,7 +260,7 @@ export class Agent {
     let repeatCount = 0;
 
     try {
-      for (let iteration = 0; ; iteration += 1) {
+      for (let iteration = 0; iteration < this.maxIterations; iteration += 1) {
         if (signal?.aborted) {
           persistDone();
           yield { type: 'done' };
@@ -631,6 +637,13 @@ export class Agent {
         }
       }
 
+      const errorEvent: AgentEvent = {
+        type: 'error',
+        message: `Stopped after ${this.maxIterations} iterations without a final answer.`,
+      };
+      persist({ events: [errorEvent, { type: 'done' }] });
+      yield errorEvent;
+      yield { type: 'done' };
     } catch (error) {
       if (signal?.aborted) {
         persistDone();

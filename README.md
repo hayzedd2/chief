@@ -104,7 +104,7 @@ The `shell` tool runs commands with `/bin/sh -c` from the project folder. It is 
 - `edit_file` requires the old text to match exactly once; otherwise the model is told to read the file again.
 - Invalid tool arguments produce a readable error that includes a valid example call.
 - Three identical tool calls in a row stop the run with a loop error.
-- The agent continues until it answers, is stopped, encounters an error, or repeats the same tool call three times.
+- The agent continues until it answers, is stopped, encounters an error, repeats the same tool call three times, or reaches a 50-iteration safety limit.
 - Selecting a project sets the working directory for tools. Chief reads project files on demand and includes explicitly attached files. System instructions and tool definitions stay stable across requests.
 
 ## Environment variables
