@@ -3,6 +3,7 @@ import {
   type AssistantDisplayItem,
   type DisplayItem,
   type PlanDisplayItem,
+  type QuestionDisplayItem,
   type ToolCall,
   type ToolGroupDisplayItem,
   type UiEvent,
@@ -10,6 +11,7 @@ import {
 
 const TOOL_LABELS: Record<string, string> = {
   update_plan: 'Plan',
+  ask_user: 'Ask user',
   list_dir: 'List',
   read_file: 'Read',
   write_file: 'Write',
@@ -87,6 +89,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
   let activePlan: PlanDisplayItem | null = null;
   let pendingMetrics: { durationMs?: number; tokensPerSecond?: number } | null = null;
   const planCallIds = new Set<string>();
+  const hiddenCallIds = new Set<string>();
 
   const closeGroup = () => {
     current = null;
@@ -144,6 +147,20 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
         }
         break;
 
+      case 'question': {
+        closeGroup();
+        closeAssistant();
+        pendingMetrics = null;
+        const item: QuestionDisplayItem = {
+          type: 'question',
+          id: `question-${event.id}`,
+          question: event.question,
+          options: event.options,
+        };
+        items.push(item);
+        break;
+      }
+
       case 'assistant_delta':
         closeGroup();
         if (activeAssistant) {
@@ -189,6 +206,11 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
           closeGroup();
           break;
         }
+        if (event.name === 'ask_user') {
+          hiddenCallIds.add(event.id);
+          closeGroup();
+          break;
+        }
         const group = ensureGroup(event.id);
         const existing = group.calls.find((call) => call.id === event.id);
         if (existing) {
@@ -209,7 +231,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'permission_request': {
         closeAssistant();
-        if (planCallIds.has(event.id)) break;
+        if (planCallIds.has(event.id) || hiddenCallIds.has(event.id)) break;
         const group = ensureGroup(event.id);
         let call = group.calls.find((entry) => entry.id === event.id);
         if (!call) {
@@ -229,7 +251,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'permission_decision': {
         closeAssistant();
-        if (planCallIds.has(event.id)) break;
+        if (planCallIds.has(event.id) || hiddenCallIds.has(event.id)) break;
         const call = findCall(event.id);
         if (call?.permission?.state === 'pending') {
           call.permission = {
@@ -243,8 +265,9 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'tool_result': {
         closeAssistant();
-        if (planCallIds.has(event.id)) {
+        if (planCallIds.has(event.id) || hiddenCallIds.has(event.id)) {
           planCallIds.delete(event.id);
+          hiddenCallIds.delete(event.id);
           break;
         }
         const call = findCall(event.id);

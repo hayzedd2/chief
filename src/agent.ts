@@ -7,6 +7,7 @@ import type {
   PermissionDecisionEvent,
   PlanEvent,
   PlanStep,
+  QuestionEvent,
   UiEvent,
 } from './events.js';
 import { INTERRUPTED_TOOL_OUTPUT } from './events.js';
@@ -22,6 +23,7 @@ import { discoverGitBranch, readProjectContext } from './projectContext.js';
 import { discoverVerificationCommands } from './verification.js';
 import { discoverSkills, skillDirectories } from './skills.js';
 import { createApproval, parseApprovalEnv, type ApprovalConfig } from './approval.js';
+import { createEventBus, type EventBus } from './extensions.js';
 import { toAiTools, DENIED_MESSAGE, type RecordedOutcome, type ToolRunRuntime } from './agentTools.js';
 import {
   createLanguageModel,
@@ -97,6 +99,7 @@ export interface AgentOptions {
   maxIterations?: number;
   shells?: ShellManager;
   approval?: ApprovalConfig;
+  events?: EventBus;
 }
 
 /** CHIEF_THINK is off unless explicitly set to a truthy value. */
@@ -192,6 +195,7 @@ export class Agent {
   readonly sessionLogPath: string;
   readonly skills: ReturnType<typeof discoverSkills>;
   readonly approval: ApprovalConfig;
+  readonly events: EventBus;
 
   private readonly client?: ChatClient;
 
@@ -208,6 +212,7 @@ export class Agent {
     });
     this.permissions = options.permissions ?? new PermissionManager();
     this.approval = options.approval ?? parseApprovalEnv(process.env.CHIEF_APPROVAL);
+    this.events = options.events ?? createEventBus();
     this.client = options.client;
 
     const logDir = path.resolve(options.logDir ?? path.join(process.cwd(), 'logs'));
@@ -293,6 +298,7 @@ export class Agent {
     }
 
     const model = runOptions.model?.trim() || this.model;
+    await this.events.emit('session_start', { projectRoot: this.projectRoot, model });
     const think = runOptions.think ?? this.think;
     const signal = runOptions.signal;
     const toolsDisabledByUser = explicitlyWithoutTools(prompt);
@@ -332,6 +338,27 @@ export class Agent {
       persistEvent: (event: AgentEvent | PermissionDecisionEvent) => persistEvent(event),
       recordOutcome: (callId, outcome) => outcomes.set(callId, outcome),
       recordPlan: (callId, steps) => plans.set(callId, steps),
+      beforeToolCall: async (toolName, input) => {
+        const result = await this.events.emit('tool_call', { toolName, input });
+        return {
+          ...(result.blocked ? { block: true } : {}),
+          ...(result.reason ? { reason: result.reason } : {}),
+          ...(result.data.input !== input ? { args: result.data.input } : {}),
+        };
+      },
+      afterToolResult: async (toolName, input, outcome) => {
+        const result = await this.events.emit('tool_result', {
+          toolName,
+          input,
+          ok: outcome.ok,
+          output: outcome.output,
+        });
+        const updated = result.data as { ok?: boolean; output?: string };
+        return {
+          ok: typeof updated.ok === 'boolean' ? updated.ok : outcome.ok,
+          output: typeof updated.output === 'string' ? updated.output : outcome.output,
+        };
+      },
     };
 
     const runSubagent: NonNullable<ToolRunRuntime['runSubagent']> = async ({ role, description }) => {
@@ -481,7 +508,10 @@ export class Agent {
             },
           },
           toolCallConcurrency: 1,
-          prepareStep: ({ messages: stepMessages, stepNumber }) => {
+          prepareStep: async ({ messages: stepMessages, stepNumber }) => {
+            const compactEvent = await this.events.emit('session_before_compact', {
+              messages: stepMessages,
+            });
             const pruned = pruneStepMessages(stepMessages);
             const overridden = pruned.map((message) => {
               if (message.role !== 'tool' || typeof message.content === 'string') return message;
@@ -493,7 +523,11 @@ export class Agent {
               });
               return { ...message, content };
             });
-            const instructions = buildPrompt();
+            const instructions =
+              buildPrompt() +
+              (compactEvent.data.customInstructions
+                ? `\n\n# Extension Instructions\n${compactEvent.data.customInstructions}`
+                : '');
             runOptions.debug?.('model.context', {
               iteration: stepNumber + 1,
               originalEstimatedTokens: estimateTokens(stepMessages) + toolSchemaTokens,
@@ -657,12 +691,36 @@ export class Agent {
               planEvent = { type: 'plan', id, steps: planSteps };
               currentPlan = planSteps;
             }
+            let questionEvent: QuestionEvent | undefined;
+            if (part.toolName === 'ask_user' && outcome?.ok) {
+              const call = currentToolCalls.find((entry) => entry.id === id);
+              if (call && isRecord(call.args)) {
+                const question = call.args.question;
+                const options = call.args.options;
+                if (
+                  typeof question === 'string' &&
+                  Array.isArray(options) &&
+                  options.every((option) => typeof option === 'string')
+                ) {
+                  questionEvent = {
+                    type: 'question',
+                    id,
+                    question,
+                    options: options as string[],
+                  };
+                }
+              }
+            }
+            const extraEvents = [
+              ...(planEvent ? [planEvent] : []),
+              ...(questionEvent ? [questionEvent] : []),
+            ];
             persist({
-              events: planEvent ? [resultEvent, planEvent] : [resultEvent],
+              events: [resultEvent, ...extraEvents],
               messages: [{ role: 'tool', tool_name: part.toolName, content: output }],
             });
             queue.push(resultEvent);
-            if (planEvent) queue.push(planEvent);
+            for (const extra of extraEvents) queue.push(extra);
             continue;
           }
 
@@ -845,6 +903,7 @@ export class Agent {
         emitEvent(errorEvent, true);
         finishWithDone();
       } finally {
+        await this.events.emit('session_shutdown', { projectRoot: this.projectRoot }).catch(() => undefined);
         queue.close();
       }
     })();

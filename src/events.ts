@@ -15,6 +15,15 @@ export interface PlanEvent {
   steps: PlanStep[];
 }
 
+/** User-visible multiple-choice question from the model's ask_user tool. */
+export interface QuestionEvent {
+  type: 'question';
+  /** Tool call id that produced the question. */
+  id: string;
+  question: string;
+  options: string[];
+}
+
 export interface UserMessageEvent {
   type: 'user_message';
   text: string;
@@ -96,6 +105,7 @@ export type AgentEvent =
   | AssistantTextEvent
   | AssistantDeltaEvent
   | PlanEvent
+  | QuestionEvent
   | ToolStartEvent
   | PermissionRequestEvent
   | ToolResultEvent

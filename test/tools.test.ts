@@ -3,8 +3,11 @@ import { tmpdir } from 'node:os';
 import * as net from 'node:net';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import {
   createToolRegistry,
+  wrapTool,
+  type ToolDef,
   GREP_MATCH_LIMIT,
   LIST_LIMIT,
   READ_CHAR_LIMIT,
@@ -1238,5 +1241,35 @@ describe('ask_user', () => {
     });
     expect(tooMany.ok).toBe(false);
     expect(tooMany.output).toContain('Invalid arguments for ask_user');
+  });
+});
+
+describe('tool registry extensibility', () => {
+  it('registers, replaces, wraps, and unregisters custom tools', async () => {
+    const custom: ToolDef = {
+      name: 'now',
+      description: 'Return the current timestamp.',
+      schema: z.object({ prefix: z.string().optional() }),
+      example: 'now({})',
+      needsPermission: () => false,
+      preview: () => '',
+      run: async (args) => ({ ok: true, output: `${args.prefix ?? ''}stamp` }),
+    };
+    tools.register(custom);
+    expect(tools.names()).toContain('now');
+    expect(tools.entries().find(([name]) => name === 'now')?.[1]).toBe(custom);
+    expect(await tools.execute('now', { prefix: '>' })).toEqual({ ok: true, output: '>stamp' });
+
+    const wrapped = wrapTool(custom, {
+      beforeExecute: (args) => ({ ...args, prefix: `${args.prefix ?? ''}!` }),
+      afterExecute: (outcome) => ({ ...outcome, output: outcome.output.toUpperCase() }),
+    });
+    tools.register(wrapped);
+    expect(await tools.execute('now', { prefix: '>' })).toEqual({ ok: true, output: '>!STAMP' });
+
+    expect(tools.unregister('now')).toBe(true);
+    expect(tools.unregister('now')).toBe(false);
+    expect(tools.names()).not.toContain('now');
+    expect((await tools.execute('now', {})).output).toContain('Unknown tool "now"');
   });
 });

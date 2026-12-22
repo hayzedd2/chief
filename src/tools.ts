@@ -60,6 +60,23 @@ export interface ToolDef<Args = any> {
   run(args: Args, context?: ToolRunContext): Promise<ToolOutcome>;
 }
 
+export interface ToolWrapHooks {
+  beforeExecute?: (args: any, context?: ToolRunContext) => any | Promise<any>;
+  afterExecute?: (outcome: ToolOutcome, context?: ToolRunContext) => ToolOutcome | Promise<ToolOutcome>;
+}
+
+/** Compose hooks around a tool without changing the base definition. */
+export function wrapTool(base: ToolDef, hooks: ToolWrapHooks): ToolDef {
+  return {
+    ...base,
+    run: async (args, context) => {
+      const transformed = hooks.beforeExecute ? await hooks.beforeExecute(args, context) : args;
+      const outcome = await base.run(transformed, context);
+      return hooks.afterExecute ? await hooks.afterExecute(outcome, context) : outcome;
+    },
+  };
+}
+
 export type ValidationResult =
   | { ok: true; tool: ToolDef; args: any }
   | { ok: false; output: string };
@@ -379,6 +396,9 @@ export interface ToolRegistry {
   list(): ToolDef[];
   names(): string[];
   get(name: string): ToolDef | undefined;
+  entries(): Array<[string, ToolDef]>;
+  register(tool: ToolDef): void;
+  unregister(name: string): boolean;
   validate(name: string, rawArgs: unknown): ValidationResult;
   execute(name: string, rawArgs: unknown, context?: ToolRunContext): Promise<ToolOutcome>;
   runValidated(tool: ToolDef, args: any, context?: ToolRunContext): Promise<ToolOutcome>;
@@ -1370,6 +1390,19 @@ EXAMPLES:
 
   const byName = new Map(tools.map((tool) => [tool.name, tool]));
 
+  function register(tool: ToolDef): void {
+    const existingIndex = tools.findIndex((item) => item.name === tool.name);
+    if (existingIndex >= 0) tools[existingIndex] = tool;
+    else tools.push(tool);
+    byName.set(tool.name, tool);
+  }
+
+  function unregister(name: string): boolean {
+    const existingIndex = tools.findIndex((item) => item.name === name);
+    if (existingIndex >= 0) tools.splice(existingIndex, 1);
+    return byName.delete(name) || existingIndex >= 0;
+  }
+
   function validate(name: string, rawArgs: unknown): ValidationResult {
     const tool = byName.get(name);
     if (!tool) {
@@ -1421,6 +1454,9 @@ EXAMPLES:
     list: () => [...tools],
     names: () => tools.map((tool) => tool.name),
     get: (name) => byName.get(name),
+    entries: () => tools.map((tool) => [tool.name, tool] as [string, ToolDef]),
+    register,
+    unregister,
     validate,
     runValidated,
     execute: async (name, rawArgs, context) => {

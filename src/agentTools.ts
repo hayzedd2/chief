@@ -26,10 +26,23 @@ export interface ToolRunRuntime {
   }) => Promise<ToolOutcome>;
   onToolStart?: (callId: string, name: string, args: unknown) => void;
   onToolResult?: (callId: string, name: string, outcome: RecordedOutcome) => void;
+  beforeToolCall?: (
+    name: string,
+    args: Record<string, unknown>,
+  ) => Promise<{ block?: boolean; reason?: string; args?: Record<string, unknown> } | void>;
+  afterToolResult?: (
+    name: string,
+    args: Record<string, unknown>,
+    outcome: ToolOutcome,
+  ) => Promise<ToolOutcome>;
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
 function safePreview(tool: ToolDef, args: unknown): string {
@@ -73,9 +86,23 @@ export function toAiTools(
           return outcome.output;
         }
 
-        const args = validation.args;
+        let args = validation.args;
         runtime.onToolStart?.(callId, def.name, args);
         let outcome: RecordedOutcome;
+        const before = await runtime.beforeToolCall?.(
+          def.name,
+          isRecordValue(args) ? (args as Record<string, unknown>) : {},
+        );
+        if (before?.block) {
+          outcome = {
+            ok: false,
+            output: before.reason ? `Blocked by extension: ${before.reason}` : 'Blocked by extension.',
+          };
+          runtime.recordOutcome(callId, outcome);
+          runtime.onToolResult?.(callId, def.name, outcome);
+          return outcome.output;
+        }
+        if (before?.args) args = before.args;
         let prechecked: ToolOutcome | null = null;
         if (def.precheck) {
           try {
@@ -127,6 +154,13 @@ export function toAiTools(
           }
         }
 
+        if (runtime.afterToolResult) {
+          outcome = await runtime.afterToolResult(
+            def.name,
+            isRecordValue(args) ? (args as Record<string, unknown>) : {},
+            outcome,
+          );
+        }
         runtime.recordOutcome(callId, outcome);
         if (def.name === 'update_plan' && outcome.ok) {
           runtime.recordPlan(callId, (args as { steps: PlanStep[] }).steps);

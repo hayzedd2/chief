@@ -478,3 +478,29 @@ describe('groupLabel and toolDisplayName', () => {
     ).toBe('Shell failed (exit 2): npm test');
   });
 });
+
+describe('question events', () => {
+  it('renders ask_user as a question card instead of a tool group', () => {
+    const events: UiEvent[] = [
+      { type: 'user_message', text: 'Add auth' },
+      start('q1', 'ask_user', {
+        question: 'Which auth approach?',
+        options: ['OAuth', 'JWT'],
+      }),
+      result('q1', true, 'Asked: ... (Awaiting user response.)'),
+      {
+        type: 'question',
+        id: 'q1',
+        question: 'Which auth approach?',
+        options: ['OAuth', 'JWT'],
+      },
+    ];
+    const items = groupEvents(events);
+    expect(items.map((item) => item.type)).toEqual(['user', 'question']);
+    expect(items[1]).toMatchObject({
+      type: 'question',
+      question: 'Which auth approach?',
+      options: ['OAuth', 'JWT'],
+    });
+  });
+});

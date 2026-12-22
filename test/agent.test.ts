@@ -18,6 +18,7 @@ import {
 } from '../src/agent.js';
 import type { AgentEvent } from '../src/events.js';
 import type { PermissionDecision } from '../src/events.js';
+import { createEventBus } from '../src/extensions.js';
 
 interface ScriptToolCall {
   name: string;
@@ -362,6 +363,36 @@ describe('Agent tool loop', () => {
     expect(secondSystem.content).toContain('# Current Plan');
     expect(secondSystem.content).toContain('1. [in_progress] Inspect the repository');
     expect(secondSystem.content).toContain('2. [pending] Build the CLI');
+  });
+
+
+  it('emits a visible question event from ask_user', async () => {
+    const { agent } = makeAgent([
+      {
+        tool_calls: [
+          {
+            name: 'ask_user',
+            arguments: { question: 'Which approach?', options: ['OAuth', 'JWT'] },
+          },
+        ],
+      },
+      { content: 'Waiting for your answer.' },
+    ]);
+    const events = await collect(agent, 'Add auth');
+    expect(events.map((event) => event.type)).toEqual([
+      'user_message',
+      'tool_start',
+      'tool_result',
+      'question',
+      'assistant_text',
+      'done',
+    ]);
+    expect(events.find((event) => event.type === 'question')).toEqual({
+      type: 'question',
+      id: expect.stringMatching(/^call_/),
+      question: 'Which approach?',
+      options: ['OAuth', 'JWT'],
+    });
   });
 
   it('adds discovered project verification gates to the system prompt', async () => {
@@ -819,5 +850,36 @@ describe('task subagents', () => {
     expect(executorRequest.tools?.map((tool) => tool.function.name)).toContain('write_file');
     expect(executorRequest.tools?.map((tool) => tool.function.name)).not.toContain('task');
     expect(executorRequest.messages?.[0]?.content).toContain('executor subagent');
+  });
+});
+
+describe('extension hooks', () => {
+  it('blocks a tool call through the event bus and returns the reason to the model', async () => {
+    const events = createEventBus();
+    events.on('tool_call', ({ toolName, input }) => {
+      if (toolName === 'write_file' && String(input.path).endsWith('.env')) {
+        return { block: true, reason: '.env is protected' };
+      }
+    });
+    const { agent, client } = makeAgent([
+      { tool_calls: [{ name: 'write_file', arguments: { path: '.env', content: 'SECRET=1' } }] },
+      { content: 'I could not write .env.' },
+    ], { events });
+
+    const emitted: AgentEvent[] = [];
+    for await (const event of agent.run('Create .env')) {
+      emitted.push(event);
+    }
+    const result = emitted.find((event) => event.type === 'tool_result');
+    expect(result).toMatchObject({
+      type: 'tool_result',
+      ok: false,
+      output: 'Blocked by extension: .env is protected',
+    });
+    expect(emitted.some((event) => event.type === 'permission_request')).toBe(false);
+    expect(client.requests[1]!.messages?.at(-1)).toMatchObject({
+      role: 'tool',
+      content: 'Blocked by extension: .env is protected',
+    });
   });
 });

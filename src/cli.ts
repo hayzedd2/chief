@@ -63,6 +63,12 @@ async function renderEvent(agent: Agent, rl: Interface, event: AgentEvent): Prom
     case 'assistant_text':
       console.log(`\nChief: ${event.text}`);
       break;
+    case 'question':
+      console.log(`\nQuestion: ${event.question}`);
+      for (const [index, option] of event.options.entries()) {
+        console.log(`  ${index + 1}. ${option}`);
+      }
+      break;
     case 'plan':
       console.log('\nPlan:');
       for (const step of event.steps) {

@@ -1,6 +1,6 @@
-import type { AgentEvent, PermissionDecision, PlanStep, UiEvent } from '../../events';
+import type { AgentEvent, PermissionDecision, PlanStep, QuestionEvent, UiEvent } from '../../events';
 
-export type { AgentEvent, PermissionDecision, PlanStep, UiEvent };
+export type { AgentEvent, PermissionDecision, PlanStep, QuestionEvent, UiEvent };
 
 /** Resolve a pending permission request. Rejects if the server rejects it. */
 export type PermissionDecider = (
@@ -101,6 +101,13 @@ export interface PlanDisplayItem {
   steps: PlanStep[];
 }
 
+export interface QuestionDisplayItem {
+  type: 'question';
+  id: string;
+  question: string;
+  options: string[];
+}
+
 export interface ErrorDisplayItem {
   type: 'error';
   id: string;
@@ -117,6 +124,7 @@ export type DisplayItem =
   | UserDisplayItem
   | AssistantDisplayItem
   | PlanDisplayItem
+  | QuestionDisplayItem
   | ToolGroupDisplayItem
   | ErrorDisplayItem
   | DividerDisplayItem;
