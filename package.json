@@ -22,7 +22,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke": "tsx src/smoke.ts",
-    "eval:commitmood": "tsx eval/commitmood.ts"
+    "eval:commitmood": "tsx eval/commitmood.ts",
+    "title:eval": "tsx eval/titles.ts"
   },
   "engines": {
     "node": ">=22"
