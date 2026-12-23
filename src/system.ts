@@ -41,18 +41,13 @@ function planSection(plan: readonly PlanStep[]): string | null {
 function verificationSection(commands: readonly string[]): string {
   if (commands.length === 0) {
     return `# Verification
-No verification commands were discovered for this project. After making changes, run any relevant checks you can discover, capture their output, and report exactly what you ran and what was blocked or unavailable. Do NOT claim "tests pass" or that the build works without running the command.`;
+No verification commands were discovered for this project. After changes, run relevant checks you find, report exact commands and limits, and do NOT claim "tests pass" or that the build works without running the command.`;
   }
   const gates = commands.map((command, index) => `${index + 1}. \`${command}\``).join('\n');
   return `# Verification
-After making changes, verify your work by running these gates in order:
+After making changes, run these gates in order:
 ${gates}
-
-Run each gate, capture the output, and report what passed and what didn't. Distinguish failures you caused from failures that were already there:
-- "Ran tsc: passed."
-- "Ran npm test: 47 passed, 3 failed. The 3 failures are pre-existing in user.test.ts and unrelated to my changes."
-
-Do NOT claim "tests pass" without running them. Do NOT inflate partial verification into a blanket success claim. If a command was blocked or unavailable, say so.`;
+Run each gate and capture output. Report exact commands and results. Distinguish failures you caused from failures that were already there. Do NOT claim "tests pass" or that the build works without running the command. If a command was blocked or unavailable, say so.`;
 }
 
 export function buildSystemPrompt(context: PromptContext): string {
@@ -62,24 +57,21 @@ export function buildSystemPrompt(context: PromptContext): string {
   sections.push(`You are Chief, a coding agent working in: ${context.workingDirectory}`);
 
   sections.push(`# Agency
-- USE your tools. Read files, search code, run commands, then answer.
-- Do NOT explain what you WOULD do. Actually do it.
+- USE your tools. Read files, search code, run commands, then answer. Do NOT explain what you WOULD do. Actually do it.
 - Available tools: ${toolNames.join(', ')}.
-- Prefer grep for searching, read_file for viewing files, and the dedicated file tools for changes. Use shell only for commands that aren't covered by other tools.
-- Search before reading when you do not know where something lives: use grep to search file contents and list_dir to browse folders and filenames, then read only the files or matches you need. Don't read files "just in case." Read what you need when you need it.
-- If a file path is not found, do not conclude the file is missing. Browse folders with list_dir (folders end with /), try the full path relative to the project root (for example "proxy/server.py"), and search for known content with grep.
-- Tool paths are relative to the project root: use "src/index.ts" or "." for the root.
-- Follow existing conventions, read files before editing them, and make small complete edits.
-- Prefer edit_file for changes to existing files; use write_file for new files or intentional full rewrites.
-- Do not recreate files you already wrote or repeat tool calls that already succeeded. Build on the tool results you already have.${context.gitBranch ? `\n- Current branch: ${context.gitBranch}` : ''}`);
+- Prefer grep for file contents, list_dir for folders and filenames, read_file for known files, and dedicated file tools for changes. Use shell only for commands not covered by other tools.
+- Search before reading when you don't know where something lives; don't read files just in case.
+- Tool paths are relative to the project root ("src/index.ts", ".").
+- Read before editing; prefer edit_file for existing files, write_file for new files or intentional full rewrites.
+- Do not recreate files you already wrote or repeat successful tool calls.${context.gitBranch ? `\n- Current branch: ${context.gitBranch}` : ''}
+- If a file is not found, check folders with list_dir (folders end with /) or try the full relative path; do not assume it is missing until checked.`);
 
   sections.push(`# Guardrails
-- Prefer simple, minimal changes that fit the existing code.
-- Search before creating, and reuse existing patterns and standard library features before adding dependencies.
-- Do not add new dependencies unless the task requires them.
-- Never claim an action succeeded unless its tool result says it did.
-- If a tool result says "User denied this action.", say the action was not performed because permission was denied.
-- If a tool reports an error, explain it briefly and fix it if needed.`);
+- Prefer simple, minimal changes that fit existing patterns.
+- Reuse existing code and the standard library. Do not add new dependencies unless the task requires them.
+- Never claim an action succeeded unless a tool result confirms it.
+- If a tool says "User denied this action.", report that it was not performed.
+- On tool errors, explain briefly and fix if needed.`);
 
   if (toolNames.includes('ask_user')) {
     sections.push(`# Handling Ambiguity
@@ -92,20 +84,19 @@ Specific tasks (with file paths, line numbers, or precise instructions) do not n
   }
 
   sections.push(`# Planning
-- For multi-step work (3 or more steps, multiple files, or dependent changes), call update_plan before starting. Keep the plan short and concrete.
-- Keep exactly one step in_progress while working. Mark it completed and update the plan before moving to the next step.
-- Skip update_plan for simple questions, single-file fixes, and one-step tasks.
-- Follow the current plan. Do not drift into unrelated work.`);
+- For multi-step work (3+ steps, multiple files, or dependencies), call update_plan before starting. Keep steps short.
+- Keep exactly one step in_progress; mark it completed before starting the next.
+- Skip update_plan for simple questions and one-step tasks.
+- Follow the current plan; do not drift.`);
 
   const plan = context.plan ? planSection(context.plan) : null;
   if (plan) sections.push(plan);
 
   sections.push(`# Tool Usage
-- Prefer dedicated file tools for reading, listing, searching, writing, and editing. Use the shell tool for commands such as tests, builds, git, or dev servers.
-- grep searches file contents, not filenames. Use list_dir to find files by name, and list a folder before assuming a file is absent.
-- Commands start in the project root and require user permission. If a command is still running after yield_ms you get status "running" and a shell id: read more with shell_output or stop it with shell_stop.
-- For servers, pass ready: { port } when you know the port, and report the URL or status from the output without waiting for the process to exit.
-- Never use &, nohup, disown, or setsid; backgrounding is automatic.`);
+- Prefer dedicated file tools over shell. Commands start in the project root and need permission.
+- grep searches file contents, not filenames. Use list_dir to find files by name.
+- If shell returns status "running" with a shell_id, use shell_output to read more or shell_stop to stop it.
+- For servers, pass ready: { port } and report the URL/status without waiting for exit. Never use &, nohup, disown, or setsid.`);
 
   sections.push(verificationSection(context.verificationCommands ?? []));
 
@@ -119,12 +110,13 @@ ${context.projectContext}`);
       .map((skill) => `- ${skill.name}: ${skill.description}`)
       .join('\n');
     sections.push(`# Skills
-The following skills are available. Call load_skill with the name to get full content.
+Available skills. Call load_skill with the name for full content.
 ${lines}`);
   }
 
   sections.push(`# Communication
-- When the task is complete, stop calling tools and give a concise summary of what you changed and how you verified it.
+- When done, stop calling tools and answer concisely. For simple questions use 1-3 sentences or a bare list; don't restate tool output or annotate obvious files unless asked.
+- Summarize what changed and how you verified it.
 - Report exact commands and outcomes. Never claim a command succeeded unless its tool result says it did.`);
 
   return sections.join('\n\n');

@@ -482,7 +482,7 @@ export function createToolRegistry(
       .string()
       .min(1)
       .describe(
-        `${description} Relative to the project root, e.g. "src/index.ts".`,
+        `${description} Relative to the project root.`,
       );
 
   const listDirSchema = z.object({
@@ -496,58 +496,58 @@ export function createToolRegistry(
       .int()
       .min(1)
       .optional()
-      .describe('Start line (1-indexed). Defaults to 1.'),
+      .describe('1-indexed start line.'),
     limit: z
       .number()
       .int()
       .min(1)
       .max(READ_LIMIT)
       .optional()
-      .describe(`Maximum lines to return (default and max ${READ_LIMIT}).`),
+      .describe(`Max lines (default/max ${READ_LIMIT}).`),
   });
 
   const grepSchema = z.object({
-    pattern: z.string().min(1).describe('Regular expression to search for.'),
+    pattern: z.string().min(1).describe('Regex matched against file contents (not names).'),
     path: relativePath('Directory to search.').default('.'),
     glob: z
       .string()
       .min(1)
       .optional()
-      .describe('Optional file glob filter, e.g. "*.ts" or "*.{ts,tsx}".'),
+      .describe('Optional file glob filter, e.g. "*.ts".'),
   });
 
   const loadSkillSchema = z.object({
-    name: z.string().min(1).describe('Skill name as listed in the # Skills section.'),
+    name: z.string().min(1).describe('Skill name from # Skills.'),
   });
 
   const askUserSchema = z.object({
-    question: z.string().min(1).describe('The question to ask the user.'),
+    question: z.string().min(1).describe('Clear question for the user.'),
     options: z
       .array(z.string().min(1))
       .min(2)
       .max(4)
-      .describe('Two to four concrete options for the user to pick from.'),
+      .describe('2-4 concrete options.'),
   });
 
   const taskSchema = z.object({
     description: z
       .string()
       .min(1)
-      .describe('Complete instructions for the subagent, including goal, scope, constraints, and verification.'),
+      .describe('Full subagent prompt: goal, scope, constraints, verification.'),
     subagent_type: z
       .enum(['explorer', 'executor'])
       .default('explorer')
-      .describe('Subagent role: explorer (read-only research) or executor (focused implementation).'),
+      .describe('explorer (read-only) or executor (implementation).'),
   });
 
   const writeFileSchema = z.object({
     path: relativePath('File to write.'),
-    content: z.string().describe('Complete file content.'),
+    content: z.string().describe('Complete final file content.'),
   });
 
   const editFileSchema = z.object({
     path: relativePath('File to edit.'),
-    old: z.string().min(1).describe('Exact text to replace; must occur once in the file.'),
+    old: z.string().min(1).describe('Exact text to replace; must match once.'),
     new: z.string().describe('Replacement text.'),
   });
 
@@ -563,19 +563,19 @@ export function createToolRegistry(
         .min(1)
         .max(65535)
         .optional()
-        .describe('TCP port to wait for on 127.0.0.1 or ::1. Preferred for servers.'),
+        .describe('TCP port to wait for on localhost.'),
       match: z
         .string()
         .min(1)
         .optional()
-        .describe('Plain substring to wait for in stdout/stderr (not a regex).'),
+        .describe('Plain text to wait for in output.'),
       timeout_ms: z
         .number()
         .int()
         .min(1)
         .max(READY_MAX_TIMEOUT_MS)
         .optional()
-        .describe('How long to wait for readiness in milliseconds (default 30000, max 120000).'),
+        .describe('Readiness timeout ms (default 30000, max 120000).'),
     })
     .superRefine((value, ctx) => {
       const hasPort = value.port !== undefined;
@@ -589,38 +589,38 @@ export function createToolRegistry(
     command: z
       .string()
       .min(1)
-      .describe('Shell command to run in the project root, e.g. "npm test".'),
+      .describe('Shell command to run in the project root.'),
     yield_ms: z
       .number()
       .int()
       .min(0)
       .max(SHELL_MAX_YIELD_MS)
       .optional()
-      .describe('How long to wait before returning a running shell (default 10000, max 120000). Ignored when ready is set.'),
+      .describe('Wait before returning a running shell (default 10000, max 120000). Ignored with ready.'),
     ready: readySchema
       .optional()
-      .describe('Optional readiness wait: exactly one of port or match.'),
+      .describe('Optional readiness wait: port or match.'),
   });
 
   const shellOutputSchema = z.object({
     id: z
       .string()
       .min(1)
-      .describe('Shell id returned by the shell tool, e.g. "sh_1a2b3c4d".'),
+      .describe('Shell id from shell, e.g. "sh_1a2b3c4d".'),
     wait_ms: z
       .number()
       .int()
       .min(0)
       .max(30_000)
       .optional()
-      .describe('Wait up to this many milliseconds for new output or process exit (max 30000).'),
+      .describe('Wait for new output/exit ms (max 30000).'),
   });
 
   const shellStopSchema = z.object({
     id: z
       .string()
       .min(1)
-      .describe('Shell id returned by the shell tool, e.g. "sh_1a2b3c4d".'),
+      .describe('Shell id from shell, e.g. "sh_1a2b3c4d".'),
   });
 
   const updatePlanSchema = z
@@ -632,15 +632,15 @@ export function createToolRegistry(
               .string()
               .min(1)
               .max(160)
-              .describe('Short description of one step.'),
+              .describe('Short step description.'),
             status: z
               .enum(['pending', 'in_progress', 'completed'])
-              .describe('Current state of the step. Only one step may be in_progress.'),
+              .describe('pending | in_progress | completed (only one in_progress).'),
           }),
         )
         .min(1)
         .max(12)
-        .describe('The complete plan in order. Send the full updated list every time.'),
+        .describe('Full ordered plan; send every step each time.'),
     })
     .superRefine((value, ctx) => {
       const active = value.steps.filter((item) => item.status === 'in_progress').length;
@@ -668,14 +668,14 @@ export function createToolRegistry(
       name: 'update_plan',
       description: `Create or update a visible task plan for multi-step work. Returns a short progress summary.
 
-WHEN TO USE: tasks with 3 or more steps, multiple files, or dependent changes. Create the plan before starting work, then update it after completing each step.
-WHEN NOT TO USE: simple questions, single-file fixes, or one-step tasks.
-DO NOT USE FOR: status updates to the user; answer those directly in text.
+WHEN TO USE: tasks with 3+ steps, multiple files, or dependencies. Create before starting and update after each step.
+WHEN NOT TO USE: simple questions, single-file fixes, one-step tasks.
+DO NOT USE FOR: user status updates.
 
-USAGE: Send the complete ordered list of 1-12 short steps every time. Use status "in_progress" for the single step you are working on now, and mark it "completed" before starting the next step. Keep one step in_progress while work remains.
+USAGE: Send the full ordered list of 1-12 short steps every time. Only one step may be in_progress; keep one in_progress while work remains.
 EXAMPLES:
-- Start a plan: update_plan({"steps":[{"step":"Inspect the repository","status":"in_progress"},{"step":"Implement the feature","status":"pending"},{"step":"Run tests","status":"pending"}]})
-- Advance the plan: update_plan({"steps":[{"step":"Inspect the repository","status":"completed"},{"step":"Implement the feature","status":"in_progress"},{"step":"Run tests","status":"pending"}]})`,
+- update_plan({"steps":[{"step":"Inspect repo","status":"in_progress"},{"step":"Run tests","status":"pending"}]})
+- update_plan({"steps":[{"step":"Inspect repo","status":"completed"},{"step":"Run tests","status":"in_progress"}]})`,
       schema: updatePlanSchema,
       example:
         'update_plan({"steps":[{"step":"Inspect the repository","status":"in_progress"},{"step":"Run tests","status":"pending"}]})',
@@ -693,16 +693,16 @@ EXAMPLES:
     },
     {
       name: 'list_dir',
-      description: `List files and folders in a project directory. Returns one name per line; folders end with /; results are capped at 200 entries.
+      description: `List files and folders in a project directory (one per line; folders end with /; max 200 entries).
 
-WHEN TO USE: orienting in an unfamiliar project, checking whether a file or folder exists.
-WHEN NOT TO USE: reading a known file (use read_file); searching text across files (use grep).
-DO NOT USE FOR: reading file contents, modifying files, or running commands.
+WHEN TO USE: browsing folders or finding a file by name.
+WHEN NOT TO USE: reading a file (read_file); searching text (grep).
+DO NOT USE FOR: file contents, edits, or commands.
 
-USAGE: path is relative to the project root and defaults to ".". Folders end with /; pass a folder path back to list_dir to see its contents. Output stops after 200 entries with a visible truncation notice.
+USAGE: path is relative to the project root (default "."). Pass a folder path back to list_dir to see its contents.
 EXAMPLES:
-- List the project root: list_dir({"path":"."})
-- List a folder: list_dir({"path":"src"})`,
+- list_dir({"path":"."})
+- list_dir({"path":"src"})`,
       schema: listDirSchema,
       example: 'list_dir({"path":"."})',
       needsPermission: () => false,
@@ -736,17 +736,16 @@ EXAMPLES:
     },
     {
       name: 'read_file',
-      description: `Read a UTF-8 text file from the project. Returns numbered lines (N: text); output is capped at ${READ_LIMIT} lines.
+      description: `Read a UTF-8 file from the project. Returns numbered lines (N: text); capped at 500 lines.
 
-WHEN TO USE: viewing file contents before editing it, checking configuration or source code, reading a file path named by the user, paginating large files with offset and limit.
-WHEN NOT TO USE: listing directories (use list_dir); searching across files (use grep).
-DO NOT USE FOR: writing or editing files, running commands, searching code (use grep), or guessing file contents.
+WHEN TO USE: viewing a file before editing, checking configs/source, or paginating with offset/limit.
+WHEN NOT TO USE: listing folders (list_dir); searching across files (grep).
+DO NOT USE FOR: edits, commands, searching code, or guessing contents.
 
-USAGE: path is relative to the project root, e.g. "src/index.ts". offset is a 1-indexed start line (default 1). limit is the maximum number of lines to return (default and max ${READ_LIMIT}). Output is capped at ${READ_LIMIT} lines and ${READ_CHAR_LIMIT.toLocaleString('en-US')} characters, with a visible truncation notice. Line numbers are for reading only; do not include them in edit_file. Read a file before using edit_file on it or overwriting it.
+USAGE: path relative to project root. offset is a 1-indexed start line; limit defaults to/max 500. Capped at 500 lines / 20,000 chars with notice. Line numbers are not part of edit_file text. Read before editing.
 EXAMPLES:
-- Read a source file: read_file({"path":"src/index.ts"})
-- Read part of a large file: read_file({"path":"src/index.ts","offset":501,"limit":200})
-- Read a config: read_file({"path":"package.json"})`,
+- read_file({"path":"src/index.ts"})
+- read_file({"path":"src/index.ts","offset":501,"limit":200})`,
       schema: readFileSchema,
       example: 'read_file({"path":"hello.ts"})',
       needsPermission: () => false,
@@ -791,17 +790,16 @@ EXAMPLES:
     },
     {
       name: 'grep',
-      description: `Search file CONTENTS with a regular expression (NOT file names). Returns matching lines as "path:line: text"; results are capped at 50 matches.
+      description: `Search file CONTENTS with a regex (NOT file names). Returns "path:line: text"; capped at 50 matches.
 
-WHEN TO USE: finding where a symbol, string, or error message appears inside files; locating candidate files that contain a known text pattern; checking references across a project.
-WHEN NOT TO USE: finding a file by its name (use list_dir to browse folders); reading a known file (use read_file); listing a directory (use list_dir).
-DO NOT USE FOR: running shell commands, editing files, matching file names, or scanning dependency/build directories (node_modules, .git, dist, coverage, .next are skipped).
+WHEN TO USE: finding symbols, strings, or errors inside files; locating candidate files by a known text pattern.
+WHEN NOT TO USE: finding a file by name (list_dir); reading a known file (read_file).
+DO NOT USE FOR: commands, edits, filename matches, or dependency/build dirs (node_modules/.git/dist/coverage/.next skipped).
 
-USAGE: pattern matches text inside file contents, not filenames. To locate a file by name, list its folder with list_dir and pass the folder path; folders end with /. path is a directory relative to the project root (default "."). glob optionally filters files, e.g. "*.ts" or "*.{ts,tsx}". Matching stops after 50 matches; invalid regular expressions return an error.
+USAGE: pattern matches file contents. path is a directory relative to root (default "."). glob filters files (e.g. "*.ts","*.{ts,tsx}"). Stops after 50 matches.
 EXAMPLES:
-- Find a function: grep({"pattern":"function\\s+analyze","glob":"*.ts"})
-- Find a flag: grep({"pattern":"--limit"})
-- Search a nested folder: grep({"path":"proxy","pattern":"BaseHTTPRequestHandler"})`,
+- grep({"pattern":"function\\s+analyze","glob":"*.ts"})
+- grep({"path":"proxy","pattern":"BaseHTTPRequestHandler"})`,
       schema: grepSchema,
       example: 'grep({"pattern":"TODO","glob":"*.ts"})',
       needsPermission: () => false,
@@ -888,15 +886,15 @@ EXAMPLES:
     },
     {
       name: 'load_skill',
-      description: `Load the full markdown content of an available project skill. Returns the SKILL.md content, capped at ${SKILL_MAX_CHARS.toLocaleString('en-US')} characters.
+      description: `Load the full SKILL.md of an available skill (capped at 4,000 chars).
 
-WHEN TO USE: the task touches a domain listed in the # Skills section of your instructions, and you need the full guidance before acting.
-WHEN NOT TO USE: unrelated tasks, or tasks where the skill name is not listed in # Skills; general file reading (use read_file).
-DO NOT USE FOR: guessing skill names, reading arbitrary files, or running commands.
+WHEN TO USE: task touches a skill listed in # Skills and you need full guidance.
+WHEN NOT TO USE: unrelated tasks, unknown skills, or general file reads (read_file).
+DO NOT USE FOR: guessing skill names or running commands.
 
-USAGE: name must match a skill listed in # Skills. Output is capped at ${SKILL_MAX_CHARS} characters with a visible truncation notice.
+USAGE: name must match a skill in # Skills; output truncates with a notice at 4,000 chars.
 EXAMPLES:
-- Load a skill: load_skill({"name":"auth-patterns"})`,
+- load_skill({"name":"auth-patterns"})`,
       schema: loadSkillSchema,
       example: 'load_skill({"name":"auth-patterns"})',
       needsPermission: () => false,
@@ -923,16 +921,15 @@ EXAMPLES:
     },
     {
       name: 'ask_user',
-      description: `Ask the user a multiple-choice question and return it formatted for the conversation.
+      description: `Ask the user a multiple-choice question and return it formatted.
 
 WHEN TO USE: scoping ambiguous tasks, choosing between approaches, resolving a missing detail before acting.
-WHEN NOT TO USE: you already have enough context to proceed; specific tasks with file paths, line numbers, or precise instructions.
+WHEN NOT TO USE: you have enough context; specific tasks with paths/lines/precise instructions.
 DO NOT USE FOR: rhetorical questions, progress updates, or permission requests.
 
-USAGE: question is one clear sentence. options must contain 2 to 4 concrete choices. The tool returns "(Awaiting user response.)" so you should stop after asking and let the user answer in their next message.
+USAGE: one clear question; 2-4 concrete options. Returns "(Awaiting user response.)"; stop after asking and let the user reply next turn.
 EXAMPLES:
-- Ask about an approach: ask_user({"question":"Which authentication approach should I use?","options":["OAuth","JWT sessions","Session cookies"]})
-- Clarify scope: ask_user({"question":"Should I update the existing API or add a new endpoint?","options":["Update existing API","Add new endpoint"]})`,
+- ask_user({"question":"Which auth approach?","options":["OAuth","JWT","Session cookies"]})`,
       schema: askUserSchema,
       example:
         'ask_user({"question":"Which approach should I use?","options":["Option A","Option B"]})',
@@ -945,18 +942,18 @@ EXAMPLES:
     },
     {
       name: 'task',
-      description: `Delegate work to a focused subagent with an isolated context.
-Explorer (default): read-only research using read_file, grep, and list_dir. Use for searching across many files, understanding patterns, and gathering context.
-Executor: implementation using the project file/shell tools with the parent's approval policy. Use for focused, well-specified changes with a verification step.
+      description: `Delegate work to a focused subagent with isolated context.
+Explorer (default): read-only read_file/grep/list_dir; research across files.
+Executor: project file/shell tools with parent approval; focused implementation.
 
-WHEN TO USE: research across many files or gathering context (explorer); bulk or multi-file implementation with precise instructions (executor).
-WHEN NOT TO USE: ambiguous requirements (use ask_user), architectural decisions the parent should make, or single-step tasks the parent can do directly.
-DO NOT USE FOR: asking the user questions, exploring without a specific question, or delegating a vague task.
+WHEN TO USE: multi-file research (explorer) or well-specified multi-file implementation (executor).
+WHEN NOT TO USE: ambiguous needs (ask_user), architectural decisions, or single-step tasks.
+DO NOT USE FOR: asking user questions, vague tasks, or work the parent can do directly.
 
-USAGE: description is the subagent's full prompt. Give it the goal, relevant files, constraints, and verification steps. Subagents cannot ask the user questions and return a concise summary. Explorer uses 5 steps; executor uses 15 steps.
+USAGE: description is the subagent's full prompt: goal, files, constraints, verification. Subagents return a concise summary and cannot ask the user. Explorer: 5 steps; executor: 15.
 EXAMPLES:
-- Research a pattern: task({"description":"Find every place the tool registry is created and summarize the call sites.","subagent_type":"explorer"})
-- Implement a change: task({"description":"In src/config.ts rename port to serverPort and update imports. Run npm test and report the result.","subagent_type":"executor"})`,
+- task({"description":"Find all tool registry call sites and summarize.","subagent_type":"explorer"})
+- task({"description":"Rename port to serverPort in src/config.ts, update imports, run npm test.","subagent_type":"executor"})`,
       schema: taskSchema,
       example:
         'task({"description":"Find all references to the old config name and summarize them.","subagent_type":"explorer"})',
@@ -977,16 +974,16 @@ EXAMPLES:
     },
     {
       name: 'write_file',
-      description: `Create a new UTF-8 text file in the project, or intentionally replace an entire existing file. Returns a confirmation with character and line counts.
+      description: `Create a UTF-8 file, or replace an existing file intentionally. Returns character/line counts.
 
-WHEN TO USE: creating a new file, or deliberately replacing an existing file whose full new content you already know.
-WHEN NOT TO USE: making a small change to an existing file (use edit_file); fixing a build or test error in a file you already wrote (read it, then use edit_file).
+WHEN TO USE: creating a new file, or deliberately replacing a whole file.
+WHEN NOT TO USE: small edits to existing files (edit_file); fixing an error in a file you wrote (read, then edit_file).
 DO NOT USE FOR: small edits, repeated identical rewrites, or recreating files you already wrote.
 
-USAGE: path is relative to the project root. content is the complete final file content. If the file already has exactly this content, the call fails without writing. If a build or test fails after writing a file, use read_file and edit_file to fix it instead of writing the same content again.
+USAGE: path relative to root; content is complete final content. Fails without writing if the file already has exactly this content. After a failed build/test, read and use edit_file.
 EXAMPLES:
-- Create a file: write_file({"path":"notes.txt","content":"hello\\n"})
-- Create nested source: write_file({"path":"src/main.ts","content":"export const ok = true;\\n"})`,
+- write_file({"path":"notes.txt","content":"hello\\n"})
+- write_file({"path":"src/main.ts","content":"export const ok = true;\\n"})`,
       schema: writeFileSchema,
       example: 'write_file({"path":"hello.ts","content":"console.log(\'hello\')\\n"})',
       needsPermission: () => true,
@@ -1022,16 +1019,16 @@ EXAMPLES:
     },
     {
       name: 'edit_file',
-      description: `Replace one exact piece of text in an existing UTF-8 file. Returns a confirmation or an exact-match error.
+      description: `Replace one exact piece of text in an existing UTF-8 file. Returns confirmation or an exact-match error.
 
-WHEN TO USE: fixing compile/test errors, changing a small part of an existing file, updating text you have read or just wrote.
-WHEN NOT TO USE: creating a new file (use write_file); replacing a whole file intentionally (use write_file).
-DO NOT USE FOR: blind full-file rewrites, editing files before reading them, or guessing the current content.
+WHEN TO USE: fixing build/test errors, small changes to existing files, updating text you have read or just wrote.
+WHEN NOT TO USE: creating files (write_file); intentional full rewrites (write_file).
+DO NOT USE FOR: blind rewrites, editing before reading, or guessing content.
 
-USAGE: path is relative to the project root. You must read the file (or create it with write_file) before editing it. old must match exactly once, including whitespace and indentation; include surrounding context when needed. new is the replacement text. Read the file again if it changed outside your last edit.
+USAGE: path relative to root. Read or create the file first; old must match exactly once (whitespace included) and new replaces it. Read again if changed elsewhere.
 EXAMPLES:
-- Update a line: edit_file({"path":"src/main.ts","old":"const port = 3000;","new":"const port = 8080;"})
-- Fix an import: edit_file({"path":"cmd/main.go","old":"import \\"fmt\\"","new":"import (\\n\\t\\"fmt\\"\\n)"})`,
+- edit_file({"path":"src/main.ts","old":"const port = 3000;","new":"const port = 8080;"})
+- edit_file({"path":"cmd/main.go","old":"import \\"fmt\\"","new":"import (\\n\\t\\"fmt\\"\\n)"})`,
       schema: editFileSchema,
       example:
         'edit_file({"path":"hello.ts","old":"console.log(\'hello\')","new":"console.log(\'hello\', name)"})',
@@ -1094,16 +1091,16 @@ EXAMPLES:
     },
     {
       name: 'delete_path',
-      description: `Permanently delete a file or directory tree from the project. Returns a confirmation.
+      description: `Permanently delete a file or directory tree from the project. Returns confirmation.
 
-WHEN TO USE: removing files or folders the user asked to delete, or cleaning up obsolete files you created.
-WHEN NOT TO USE: undoing a mistake in an existing file (use edit_file or write_file).
-DO NOT USE FOR: deleting the project root, paths outside the project, or unrelated files.
+WHEN TO USE: removing files/folders requested by the user or obsolete files you created.
+WHEN NOT TO USE: undoing a mistake in a file (edit_file/write_file).
+DO NOT USE FOR: project root, paths outside project, or unrelated files.
 
-USAGE: path is relative to the project root. Directories are deleted recursively and cannot be recovered.
+USAGE: path relative to root; directories are deleted recursively and cannot be recovered.
 EXAMPLES:
-- Delete a file: delete_path({"path":"hello.ts"})
-- Delete a folder: delete_path({"path":"tmp"})`,
+- delete_path({"path":"hello.ts"})
+- delete_path({"path":"tmp"})`,
       schema: deletePathSchema,
       example: 'delete_path({"path":"old-folder"})',
       needsPermission: () => true,
@@ -1148,17 +1145,17 @@ EXAMPLES:
     },
     {
       name: 'shell',
-      description: `Run a shell command in the project root. Returns status, exit_code, and output; long-running commands may return status "running" with a shell_id.
+      description: `Run a shell command in the project root. Returns status, exit_code, shell_id, and output; long commands may return status "running".
 
-WHEN TO USE: running tests, builds, linters, git commands, scripts, or installing dependencies when the task requires it.
-WHEN NOT TO USE: reading a known file (use read_file); listing a directory (use list_dir); editing files (use edit_file or write_file).
-DO NOT USE FOR: manual backgrounding with &, nohup, disown, or setsid; bypassing permissions or reading/writing files that dedicated tools should handle.
+WHEN TO USE: tests, builds, linters, git, scripts, installs when needed.
+WHEN NOT TO USE: reading known files (read_file), listing folders (list_dir), editing files (edit_file/write_file).
+DO NOT USE FOR: manual backgrounding with &, nohup, disown, or setsid; bypassing permissions; actions covered by file tools.
 
-USAGE: commands start in the project root. yield_ms defaults to 10s. If a command is still running, read more with shell_output or stop it with shell_stop. For servers, pass ready: {"port": 3000} when you know the port; ready.timeout_ms defaults to 30s and yield_ms is ignored. Never claim a command succeeded unless its result shows success.
+USAGE: starts in project root; yield_ms defaults 10s. If still running, use shell_output to read more or shell_stop to stop. For servers pass ready: {port}; ready.timeout_ms defaults 30s and yield_ms is ignored. Long output is capped to the last 5,000 chars. Never claim success unless the result shows it.
 EXAMPLES:
-- Run tests: shell({"command":"npm test"})
-- Build Go code: shell({"command":"go build ./..."})
-- Start a dev server: shell({"command":"npm run dev","ready":{"port":3000}})`,
+- shell({"command":"npm test"})
+- shell({"command":"go build ./..."})
+- shell({"command":"npm run dev","ready":{"port":3000}})`,
       schema: shellSchema,
       example: 'shell({"command":"npm test"})',
       needsPermission: () => true,
@@ -1378,16 +1375,16 @@ EXAMPLES:
     },
     {
       name: 'shell_output',
-      description: `Read new output from a running or finished shell started with the shell tool.
+      description: `Read unseen output from a shell started with shell. wait_ms waits up to 30000ms for output or exit.
 
-WHEN TO USE: checking logs or progress of a running shell, or reading more output after a status "running" result.
-WHEN NOT TO USE: starting a command (use shell); stopping a command (use shell_stop).
-DO NOT USE FOR: reading files (use read_file) or starting new commands.
+WHEN TO USE: checking logs/progress of a running shell, or reading more after a "running" result.
+WHEN NOT TO USE: starting a command (shell) or stopping one (shell_stop).
+DO NOT USE FOR: reading files (read_file) or new commands.
 
-USAGE: id is the shell_id returned by shell. wait_ms waits up to 30000ms for new output or process exit. Only unseen output is returned.
+USAGE: id is the shell_id from shell; only unseen output is returned. wait_ms max 30000.
 EXAMPLES:
-- Check now: shell_output({"id":"sh_1a2b3c4d"})
-- Wait briefly for output: shell_output({"id":"sh_1a2b3c4d","wait_ms":5000})`,
+- shell_output({"id":"sh_1a2b3c4d"})
+- shell_output({"id":"sh_1a2b3c4d","wait_ms":5000})`,
       schema: shellOutputSchema,
       example: 'shell_output({"id":"sh_1a2b3c4d"})',
       needsPermission: () => false,
@@ -1419,15 +1416,15 @@ EXAMPLES:
     },
     {
       name: 'shell_stop',
-      description: `Stop a shell started with the shell tool and return its final status and recent output.
+      description: `Stop a shell started with shell and return final status/output.
 
-WHEN TO USE: ending a dev server or long-running command you no longer need.
-WHEN NOT TO USE: reading output from a shell that should keep running (use shell_output).
-DO NOT USE FOR: stopping processes you did not start with this tool.
+WHEN TO USE: ending a dev server or long command you no longer need.
+WHEN NOT TO USE: reading a shell that should keep running (shell_output).
+DO NOT USE FOR: processes you did not start with this tool.
 
-USAGE: id is the shell_id returned by shell. The process is stopped and the tool reports whether it is still running.
+USAGE: id is the shell_id from shell; process is stopped and final recent output returned.
 EXAMPLES:
-- Stop a server: shell_stop({"id":"sh_1a2b3c4d"})`,
+- shell_stop({"id":"sh_1a2b3c4d"})`,
       schema: shellStopSchema,
       example: 'shell_stop({"id":"sh_1a2b3c4d"})',
       needsPermission: () => false,
