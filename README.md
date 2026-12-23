@@ -230,6 +230,7 @@ src/
   smoke.ts        real-model tool-calling check
   tools.ts        tool registry, file sandbox, and built-in tools
   web/            React browser UI (components, hooks, helpers)
+brand/          Chief logo assets and brand guidelines
 test/             Vitest unit tests, including UI helper tests in test/web/
 eval/             evaluation harnesses for real-model tasks
 logs/             raw model session logs (not committed)

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Chief Brand Guidelines</title>
+    <style>
+      :root { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      body { margin: 0; background: #141414; color: #e4e4e4; font-family: Inter, ui-sans-serif, system-ui, sans-serif; }
+      main { max-width: 1120px; margin: 0 auto; padding: 56px 32px 80px; }
+      h1, h2, h3 { margin: 0; font-weight: 600; letter-spacing: -0.03em; }
+      h1 { font-size: 44px; }
+      h2 { margin-top: 64px; font-size: 24px; border-bottom: 1px solid #2e2e2e; padding-bottom: 12px; }
+      p { margin: 10px 0; color: #a8a8a8; line-height: 1.6; }
+      .eyebrow { color: #4ade80; font: 600 12px/1 ui-monospace, monospace; letter-spacing: .14em; text-transform: uppercase; }
+      .hero { display: grid; grid-template-columns: 1.1fr .9fr; gap: 32px; align-items: center; margin-top: 28px; }
+      .card { border: 1px solid #2e2e2e; background: #1b1b1b; padding: 32px; }
+      .hero .card { min-height: 280px; display: flex; align-items: center; justify-content: center; }
+      .hero .card img { width: 340px; max-width: 100%; }
+      .light { background: #f2f2f2; color: #141414; border-color: #d4d4d4; }
+      .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 20px; }
+      .tile { border: 1px solid #2e2e2e; background: #1b1b1b; padding: 24px; display: grid; place-items: center; min-height: 170px; }
+      .tile.light { background: #f2f2f2; }
+      .tile img { max-width: 100%; }
+      .mark-lg { width: 112px; }
+      .mark-md { width: 48px; }
+      .mark-sm { width: 24px; }
+      .mark-xs { width: 16px; }
+      .swatches { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-top: 20px; }
+      .swatch { border: 1px solid #2e2e2e; padding: 14px; font: 12px/1.5 ui-monospace, monospace; color: #e4e4e4; min-height: 92px; display: flex; flex-direction: column; justify-content: flex-end; }
+      .rules { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-top: 20px; }
+      .rule { border: 1px solid #2e2e2e; background: #1b1b1b; padding: 20px; }
+      .rule h3 { font-size: 15px; margin-bottom: 10px; }
+      .rule ul { margin: 0; padding-left: 18px; color: #a8a8a8; line-height: 1.7; }
+      .type { margin-top: 20px; border: 1px solid #2e2e2e; background: #1b1b1b; padding: 28px; }
+      .type .wordmark { font-size: 56px; font-weight: 600; letter-spacing: -0.04em; }
+      .type .mono { font-family: ui-monospace, monospace; color: #8a8a8a; }
+      @media (max-width: 760px) { .hero, .grid, .rules, .swatches { grid-template-columns: 1fr; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="eyebrow">Chief / Brand Guidelines</div>
+      <h1>The sharp local operator.</h1>
+      <p>Chief is a local coding agent: direct, precise, private, and built to verify its work. The identity is monochrome, high-contrast, and intentionally free of rounded forms.</p>
+
+      <section class="hero">
+        <div class="card"><img src="./chief-logo.svg" alt="Chief horizontal logo" /></div>
+        <div class="card light"><img src="./chief-logo-light.svg" alt="Chief light-surface logo" /></div>
+      </section>
+
+      <h2>Mark</h2>
+      <p>An angular chamfered bot head, square negative-space eyes, and a Signal Green antenna cap. Zero curves.</p>
+      <div class="grid">
+        <div class="tile"><img class="mark-lg" src="./chief-mark.svg" alt="Chief mark large" /></div>
+        <div class="tile"><img class="mark-md" src="./chief-mark.svg" alt="Chief mark medium" /></div>
+        <div class="tile"><img class="mark-sm" src="./chief-mark.svg" alt="Chief mark small" /><img class="mark-xs" src="./chief-mark.svg" alt="Chief mark favicon size" style="margin-left:16px" /></div>
+        <div class="tile light"><img class="mark-lg" src="./chief-mark-light.svg" alt="Chief mark on light" /></div>
+        <div class="tile"><img class="mark-lg" src="./chief-mark-mono.svg" alt="Chief monochrome mark" /></div>
+        <div class="tile"><img class="mark-lg" src="./chief-favicon.svg" alt="Chief favicon" /></div>
+      </div>
+
+      <h2>Color</h2>
+      <div class="swatches">
+        <div class="swatch" style="background:#0B0B0B">Chief Black<br>#0B0B0B</div>
+        <div class="swatch" style="background:#141414">Chief Surface<br>#141414</div>
+        <div class="swatch" style="background:#1B1B1B">Chief Panel<br>#1B1B1B</div>
+        <div class="swatch" style="background:#2E2E2E">Chief Line<br>#2E2E2E</div>
+        <div class="swatch" style="background:#F2F2F2;color:#141414">Chief Ink<br>#F2F2F2</div>
+        <div class="swatch" style="background:#8A8A8A;color:#141414">Chief Muted<br>#8A8A8A</div>
+        <div class="swatch" style="background:#4ADE80;color:#141414">Signal Green<br>#4ADE80</div>
+        <div class="swatch" style="background:#16A34A">Signal Green Ink<br>#16A34A</div>
+      </div>
+
+      <h2>Typography</h2>
+      <div class="type">
+        <div class="wordmark">chief</div>
+        <p><strong>Inter 600</strong> · lowercase wordmark · tight tracking (-0.03em)</p>
+        <p class="mono">ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas</p>
+      </div>
+
+      <h2>Rules</h2>
+      <div class="rules">
+        <div class="rule">
+          <h3>Do</h3>
+          <ul>
+            <li>Use sharp corners and square geometry</li>
+            <li>Keep the mark monochrome and the antenna Signal Green</li>
+            <li>Use the mark at 24 px in the sidebar and 16 px for favicon</li>
+            <li>Keep clear space of one quarter of the mark height</li>
+          </ul>
+        </div>
+        <div class="rule">
+          <h3>Don't</h3>
+          <ul>
+            <li>Round, capsule, outline, emboss, or shadow the mark</li>
+            <li>Rotate or stretch the geometry</li>
+            <li>Change the eyes to circles or add glow effects</li>
+            <li>Flood large surfaces with green or add extra accent colors</li>
+          </ul>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>

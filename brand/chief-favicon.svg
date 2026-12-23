@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Chief">
+  <title>Chief</title>
+  <rect width="64" height="64" fill="#0B0B0B"/>
+  <g transform="translate(5.76 6.58) scale(0.82)">
+    <path fill="#F2F2F2" fill-rule="evenodd" clip-rule="evenodd" d="M18 14H46L56 24V48L46 58H18L8 48V24L18 14ZM21 28H29V36H21V28ZM35 28H43V36H35V28ZM24 43H40V47H24V43Z"/>
+    <path fill="#F2F2F2" d="M30 8H34V14H30V8Z"/>
+    <path fill="#4ADE80" d="M27 4H37V8H27V4Z"/>
+  </g>
+</svg>

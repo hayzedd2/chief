@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 236 64" role="img" aria-label="Chief">
+  <title>Chief</title>
+  <path fill="#141414" fill-rule="evenodd" clip-rule="evenodd" d="M18 14H46L56 24V48L46 58H18L8 48V24L18 14ZM21 28H29V36H21V28ZM35 28H43V36H35V28ZM24 43H40V47H24V43Z"/>
+  <path fill="#141414" d="M30 8H34V14H30V8Z"/>
+  <path fill="#16A34A" d="M27 4H37V8H27V4Z"/>
+  <text x="70" y="46" fill="#141414" font-family="Inter, 'Helvetica Neue', Arial, sans-serif" font-size="42" font-weight="600" letter-spacing="-1.6">chief</text>
+</svg>

@@ -30,6 +30,7 @@ import {
   SidebarTrigger,
 } from '@/components/ui/sidebar';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { ChiefLogo } from '@/components/ChiefLogo';
 import { SessionTitleText } from '@/components/SessionTitleText';
 import { createAvatarGradient } from '@/lib/avatar';
 import type { SessionSummary } from '@/lib/chat';
@@ -185,8 +186,11 @@ export function SessionSidebar({
     <Sidebar collapsible="offcanvas" className="border-[#1f1f1f]">
       <SidebarHeader className="gap-0 px-3 pt-3 pb-2">
         <div className="flex h-9 items-center justify-between gap-2">
-          <span className="text-[22px] leading-none font-semibold tracking-[-0.03em] text-[#f2f2f2]">
-            chief
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <ChiefLogo className="size-6 text-[#f2f2f2]" />
+            <span className="text-[22px] leading-none font-semibold tracking-[-0.03em] text-[#f2f2f2]">
+              chief
+            </span>
           </span>
           <SidebarTrigger className="text-[#b0b0b0] hover:bg-[#242424] hover:text-white" />
         </div>
