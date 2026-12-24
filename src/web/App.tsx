@@ -57,17 +57,16 @@ export default function App() {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
-
-  // Stream debug only: after React mutates the DOM, pair pending chunks with
-  // this commit timestamp and the component render counts for the commit.
-  useLayoutEffect(() => {
-    commitStreamDebugDom();
-  });
+  const scrollSessionRef = useRef(chat.currentSessionId);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTo({ top: el.scrollHeight, behavior });
+    if (behavior === 'auto') {
+      el.scrollTop = el.scrollHeight;
+    } else {
+      el.scrollTo({ top: el.scrollHeight, behavior });
+    }
     stickToBottomRef.current = true;
     setShowScrollBottom(false);
   }, []);
@@ -76,15 +75,33 @@ export default function App() {
     const el = scrollRef.current;
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const nearBottom = distance < 80;
+    const nearBottom = distance <= 24;
     stickToBottomRef.current = nearBottom;
     setShowScrollBottom(!nearBottom);
   }, []);
 
+  // Pin streamed content to the bottom in the same commit frame. Scrolling up
+  // clears the pin; reaching the bottom again restores it.
+  useLayoutEffect(() => {
+    if (scrollSessionRef.current !== chat.currentSessionId) {
+      scrollSessionRef.current = chat.currentSessionId;
+      stickToBottomRef.current = true;
+      setShowScrollBottom(false);
+    }
+
+    const el = scrollRef.current;
+    if (!el || isEmpty || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [items, chat.active, chat.currentSessionId, isEmpty]);
+
+  // Stream debug only: after React mutates the DOM, pair pending chunks with
+  // this commit timestamp and the component render counts for the commit.
+  useLayoutEffect(() => {
+    commitStreamDebugDom();
+  });
+
   useEffect(() => {
     setAttachments([]);
-    stickToBottomRef.current = true;
-    setShowScrollBottom(false);
   }, [chat.currentSessionId]);
 
   useEffect(() => {
@@ -92,12 +109,6 @@ export default function App() {
     setRecentProjects(rememberRecentProject(chat.projectRoot));
     setAttachments([]);
   }, [chat.projectRoot]);
-
-  useEffect(() => {
-    if (!isEmpty && stickToBottomRef.current) {
-      scrollToBottom('auto');
-    }
-  }, [items, chat.active, isEmpty, scrollToBottom]);
 
   const handleAttach = useCallback((filePath: string) => {
     setAttachments((prev) => (prev.includes(filePath) ? prev : [...prev, filePath]));

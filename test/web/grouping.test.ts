@@ -654,4 +654,33 @@ describe('thinking events', () => {
       streaming: false,
     });
   });
+
+  it.each([
+    ['done', { type: 'done' } satisfies UiEvent],
+    ['error', { type: 'error', message: 'Boom' } satisfies UiEvent],
+    ['interrupted', { type: 'interrupted' } satisfies UiEvent],
+  ])('finishes a streamed assistant item on %s', (_name, terminal) => {
+    const items = groupEvents([
+      { type: 'assistant_delta', text: '```ts\nconst a = 1;' },
+      terminal,
+    ]);
+    expect(items[0]).toMatchObject({
+      type: 'assistant',
+      text: '```ts\nconst a = 1;',
+      streaming: false,
+    });
+  });
+
+  it('finishes streamed thinking when a run is interrupted', () => {
+    const items = groupEvents([
+      { type: 'thinking_delta', text: 'Still thinking' },
+      { type: 'interrupted' },
+      { type: 'done' },
+    ]);
+    expect(items[0]).toMatchObject({
+      type: 'thinking',
+      text: 'Still thinking',
+      streaming: false,
+    });
+  });
 });

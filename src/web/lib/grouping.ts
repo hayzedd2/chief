@@ -105,8 +105,11 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
   const hasMetrics = (item: AssistantDisplayItem): boolean =>
     item.durationMs !== undefined || item.tokensPerSecond !== undefined;
 
-  const closeAssistant = () => {
-    activeAssistant = null;
+  const finishAssistant = () => {
+    if (activeAssistant) {
+      activeAssistant.streaming = false;
+      activeAssistant = null;
+    }
   };
 
   const finishThinking = () => {
@@ -142,7 +145,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
     switch (event.type) {
       case 'user_message':
         closeGroup();
-        closeAssistant();
+        finishAssistant();
         finishThinking();
         pendingMetrics = null;
         lastAssistant = null;
@@ -152,7 +155,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'plan':
         closeGroup();
-        closeAssistant();
+        finishAssistant();
         pendingMetrics = null;
         if (activePlan) {
           activePlan.steps = event.steps;
@@ -168,7 +171,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'question': {
         closeGroup();
-        closeAssistant();
+        finishAssistant();
         pendingMetrics = null;
         const item: QuestionDisplayItem = {
           type: 'question',
@@ -182,7 +185,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'thinking_delta':
         closeIdleGroup();
-        closeAssistant();
+        finishAssistant();
         if (activeThinking) {
           activeThinking.text += event.text;
           activeThinking.streaming = true;
@@ -199,7 +202,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'thinking': {
         closeIdleGroup();
-        closeAssistant();
+        finishAssistant();
         if (activeThinking) {
           activeThinking.text = event.text;
           activeThinking.streaming = false;
@@ -364,7 +367,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'error':
         closeGroup();
-        closeAssistant();
+        finishAssistant();
         finishThinking();
         pendingMetrics = null;
         items.push({ type: 'error', id: `error-${index}`, message: event.message });
@@ -372,14 +375,15 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'compacted':
         closeGroup();
-        closeAssistant();
+        finishAssistant();
         pendingMetrics = null;
         items.push({ type: 'divider', id: `divider-${index}`, label: 'Compacted' });
         break;
 
       case 'interrupted':
         closeGroup();
-        closeAssistant();
+        finishAssistant();
+        finishThinking();
         pendingMetrics = null;
         items.push({ type: 'divider', id: `divider-${index}`, label: 'Interrupted' });
         break;
@@ -409,7 +413,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
 
       case 'done':
         closeGroup();
-        closeAssistant();
+        finishAssistant();
         finishThinking();
         pendingMetrics = null;
         break;
