@@ -23,6 +23,11 @@ import { ShellManager } from './shells.js';
 import { createToolRegistry } from './tools.js';
 import { TitleQueue } from './titleQueue.js';
 import { fallbackTitle, type TitleChat } from './titles.js';
+import {
+  getStreamDebugMeta,
+  logStreamDebug,
+  serverStreamDebugEnabled,
+} from './streamDebug.js';
 
 const DEFAULT_PORT = 8787;
 const MAX_BODY_BYTES = 1_048_576;
@@ -100,9 +105,43 @@ async function readJsonBody(req: http.IncomingMessage): Promise<unknown> {
   return JSON.parse(text);
 }
 
-function sendSse(res: http.ServerResponse, data: unknown): void {
+interface SseTiming {
+  seq: number;
+  ollamaAt: number;
+  includeComment: boolean;
+}
+
+function sendSse(
+  res: http.ServerResponse,
+  data: unknown,
+  timing?: SseTiming,
+): void {
   if (res.writableEnded || res.destroyed) return;
-  res.write(`data: ${JSON.stringify(data)}\n\n`);
+  const writtenAt = Date.now();
+  let frame = '';
+  if (timing?.includeComment) {
+    frame += `:chief-t ${JSON.stringify({
+      seq: timing.seq,
+      ollamaAt: timing.ollamaAt,
+      sseAt: writtenAt,
+    })}\n`;
+  }
+  frame += `data: ${JSON.stringify(data)}\n\n`;
+  const accepted = res.write(frame);
+  if (timing) {
+    const eventType =
+      data && typeof data === 'object' && 'type' in data
+        ? String((data as { type?: unknown }).type ?? '')
+        : '';
+    logStreamDebug('sse.write', {
+      seq: timing.seq,
+      type: eventType,
+      at: writtenAt,
+      ollamaAt: timing.ollamaAt,
+      waitMs: writtenAt - timing.ollamaAt,
+      backpressure: !accepted,
+    });
+  }
 }
 
 function decodeSegment(value: string): string | null {
@@ -567,6 +606,8 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
         totalTokens = 0;
         const runId = randomUUID();
         const started = Date.now();
+        const streamDebugRequested =
+          serverStreamDebugEnabled() && url.searchParams.get('streamdebug') === '1';
         const runDebug: DebugLog | undefined = debug
           ? (event, details) => debug(event, { sessionId, runId, ...details })
           : undefined;
@@ -621,7 +662,18 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
               sendSse(res, event);
               continue;
             }
-            sendSse(res, event);
+            const meta = getStreamDebugMeta(event);
+            sendSse(
+              res,
+              event,
+              meta
+                ? {
+                    seq: meta.seq,
+                    ollamaAt: meta.receivedAt,
+                    includeComment: streamDebugRequested,
+                  }
+                : undefined,
+            );
           }
         } finally {
           runDebug?.('run.end', { elapsedMs: Date.now() - started, aborted: controller.signal.aborted });

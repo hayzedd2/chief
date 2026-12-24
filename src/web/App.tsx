@@ -1,5 +1,5 @@
 import { ArrowDown, ChevronDown, CircleAlert } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Composer } from '@/components/Composer';
 import { ProjectDrawer } from '@/components/ProjectDrawer';
 import { ProjectPickerDialog } from '@/components/ProjectPickerDialog';
@@ -16,6 +16,7 @@ import { useChat } from '@/hooks/useChat';
 import type { TitleStatus } from '@/lib/chat';
 import { groupEvents } from '@/lib/grouping';
 import { loadRecentProjects, rememberRecentProject } from '@/lib/project';
+import { commitStreamDebugDom, noteStreamDebugRender } from '@/lib/streamDebug';
 import {
   isSettingsPath,
   sessionPath,
@@ -30,6 +31,7 @@ function deriveSessionTitle(items: ReturnType<typeof groupEvents>): string {
 }
 
 export default function App() {
+  noteStreamDebugRender('App');
   const chat = useChat();
   const items = useMemo(() => groupEvents(chat.events), [chat.events]);
   const isEmpty = items.length === 0;
@@ -55,6 +57,12 @@ export default function App() {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottomRef = useRef(true);
+
+  // Stream debug only: after React mutates the DOM, pair pending chunks with
+  // this commit timestamp and the component render counts for the commit.
+  useLayoutEffect(() => {
+    commitStreamDebugDom();
+  });
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const el = scrollRef.current;

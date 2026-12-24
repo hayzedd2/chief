@@ -16,6 +16,7 @@ import {
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
 import { Blocks } from "loading-dev";
+import { noteStreamDebugRender } from '@/lib/streamDebug';
 
 
 interface TranscriptProps {
@@ -41,6 +42,7 @@ export function Transcript({
   onStopShell,
   onDecision,
 }: TranscriptProps) {
+  noteStreamDebugRender('Transcript');
   return (
     <div className="flex flex-col">
       {items.map((item, index) => {

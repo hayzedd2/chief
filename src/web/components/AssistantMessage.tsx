@@ -2,6 +2,7 @@ import { memo } from 'react';
 import { CopyButton } from '@/components/CopyButton';
 import { Markdown } from '@/components/Markdown';
 import { formatDuration, formatTokensPerSecond } from '@/lib/messageMetrics';
+import { noteStreamDebugRender } from '@/lib/streamDebug';
 
 interface AssistantMessageProps {
   text: string;
@@ -16,6 +17,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   tokensPerSecond,
   streaming = false,
 }: AssistantMessageProps) {
+  noteStreamDebugRender('AssistantMessage');
   const hasMetrics =
     (typeof durationMs === 'number' && durationMs > 0) ||
     (typeof tokensPerSecond === 'number' && tokensPerSecond > 0);

@@ -14,6 +14,17 @@ import {
   parseSessionList,
 } from '../lib/sessionTitles';
 import type { PermissionDecider, ShellInfo, ShellNotice, UiEvent } from '../lib/types';
+import {
+  STREAM_DEBUG_ENABLED,
+  expectStreamDebugCommit,
+  finishStreamDebugRun,
+  noteStreamDebugNetworkRead,
+  parseServerStreamTiming,
+  recordBrowserStreamChunk,
+  startStreamDebugRun,
+  type ServerStreamTiming,
+  type StreamDebugRecord,
+} from '../lib/streamDebug';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -445,6 +456,7 @@ export function useChat(): ChatController {
       abortRef.current = controller;
       stoppedRef.current = false;
       activeRef.current = true;
+      startStreamDebugRun();
       setActive(true);
       setServerError(null);
 
@@ -458,14 +470,19 @@ export function useChat(): ChatController {
       let deltaTimer: number | null = null;
       let pendingThinking = '';
       let thinkingTimer: number | null = null;
+      let pendingDeltaDebug: StreamDebugRecord[] = [];
+      let pendingThinkingDebug: StreamDebugRecord[] = [];
       const flushPendingDelta = (): void => {
         if (deltaTimer !== null) {
           window.clearTimeout(deltaTimer);
           deltaTimer = null;
         }
+        const debugRecords = pendingDeltaDebug;
+        pendingDeltaDebug = [];
         if (pendingDelta === '') return;
         const text = pendingDelta;
         pendingDelta = '';
+        expectStreamDebugCommit(debugRecords);
         setEvents((previous) => {
           const last = previous[previous.length - 1];
           if (last?.type === 'assistant_delta') {
@@ -476,8 +493,9 @@ export function useChat(): ChatController {
           return [...previous, { type: 'assistant_delta', text }];
         });
       };
-      const queueDelta = (text: string): void => {
+      const queueDelta = (text: string, debugRecord?: StreamDebugRecord | null): void => {
         pendingDelta += text;
+        if (debugRecord) pendingDeltaDebug.push(debugRecord);
         if (deltaTimer !== null) return;
         deltaTimer = window.setTimeout(() => {
           deltaTimer = null;
@@ -489,9 +507,12 @@ export function useChat(): ChatController {
           window.clearTimeout(thinkingTimer);
           thinkingTimer = null;
         }
+        const debugRecords = pendingThinkingDebug;
+        pendingThinkingDebug = [];
         if (pendingThinking === '') return;
         const text = pendingThinking;
         pendingThinking = '';
+        expectStreamDebugCommit(debugRecords);
         setEvents((previous) => {
           const last = previous[previous.length - 1];
           if (last?.type === 'thinking_delta') {
@@ -502,8 +523,12 @@ export function useChat(): ChatController {
           return [...previous, { type: 'thinking_delta', text }];
         });
       };
-      const queueThinkingDelta = (text: string): void => {
+      const queueThinkingDelta = (
+        text: string,
+        debugRecord?: StreamDebugRecord | null,
+      ): void => {
         pendingThinking += text;
+        if (debugRecord) pendingThinkingDebug.push(debugRecord);
         if (thinkingTimer !== null) return;
         thinkingTimer = window.setTimeout(() => {
           thinkingTimer = null;
@@ -533,7 +558,10 @@ export function useChat(): ChatController {
           void refreshSessions();
         }
 
-        const response = await fetch(`/sessions/${encodeURIComponent(sessionId)}/chat`, {
+        const chatUrl = `/sessions/${encodeURIComponent(sessionId)}/chat${
+          STREAM_DEBUG_ENABLED ? '?streamdebug=1' : ''
+        }`;
+        const response = await fetch(chatUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -570,10 +598,15 @@ export function useChat(): ChatController {
 
         const toolNames = new Map<string, string>();
         const shellToolNames = new Set(['shell', 'shell_output', 'shell_stop']);
-        const processLine = (chunk: string) => {
+        const processLine = (chunk: string, readAt: number) => {
           const lines = chunk.split('\n');
+          let serverTiming: ServerStreamTiming | null = null;
           for (const rawLine of lines) {
             const line = rawLine.trim();
+            if (line.startsWith(':chief-t ')) {
+              serverTiming = parseServerStreamTiming(line);
+              continue;
+            }
             if (!line.startsWith('data:')) continue;
             const jsonText = line.slice(5).trim();
             if (!jsonText) continue;
@@ -588,12 +621,24 @@ export function useChat(): ChatController {
             receivedAny = true;
             if (event.type === 'thinking_delta') {
               flushPendingDelta();
-              queueThinkingDelta(event.text);
+              const debugRecord = recordBrowserStreamChunk(
+                'thinking',
+                event.text.length,
+                serverTiming,
+                readAt,
+              );
+              queueThinkingDelta(event.text, debugRecord);
               continue;
             }
             if (event.type === 'assistant_delta') {
               flushPendingThinking();
-              queueDelta(event.text);
+              const debugRecord = recordBrowserStreamChunk(
+                'text',
+                event.text.length,
+                serverTiming,
+                readAt,
+              );
+              queueDelta(event.text, debugRecord);
               continue;
             }
             flushPendingThinking();
@@ -639,17 +684,21 @@ export function useChat(): ChatController {
         while (true) {
           const { value, done } = await reader.read();
           if (done) break;
+          const readAt = Date.now();
+          if (STREAM_DEBUG_ENABLED) {
+            noteStreamDebugNetworkRead(value.byteLength, readAt);
+          }
           buffer += decoder.decode(value, { stream: true });
 
           const parts = buffer.split('\n\n');
           buffer = parts.pop() ?? '';
           for (const part of parts) {
-            processLine(part);
+            processLine(part, readAt);
           }
         }
 
         if (buffer.trim()) {
-          processLine(buffer);
+          processLine(buffer, Date.now());
         }
         flushPendingThinking();
         flushPendingDelta();
@@ -693,6 +742,7 @@ export function useChat(): ChatController {
       } finally {
         flushPendingThinking();
         flushPendingDelta();
+        finishStreamDebugRun();
         if (thinkingTimer !== null) {
           window.clearTimeout(thinkingTimer);
           thinkingTimer = null;

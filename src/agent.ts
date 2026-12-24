@@ -17,6 +17,10 @@ import { repairInterruptedSession, type SessionDatabase } from './sessions.js';
 import { defaultProjectRoot } from './project.js';
 import type { ShellManager } from './shells.js';
 import { logModelRequest, startDebugActivity, type DebugLog } from './debug.js';
+import {
+  attachStreamDebugMeta,
+  type StreamDebugMeta,
+} from './streamDebug.js';
 import { estimateTokens, explicitlyWithoutTools, pruneStepMessages } from './context.js';
 import { buildSystemPrompt } from './system.js';
 import { discoverGitBranch, readProjectContext } from './projectContext.js';
@@ -179,6 +183,8 @@ interface OllamaProviderMetadata {
   promptEvalDurationNs?: number;
   loadDurationNs?: number;
   promptEvalCachedCount?: number;
+  finalOnly?: boolean;
+  streamDebug?: StreamDebugMeta;
 }
 
 function ollamaMetadata(metadata: unknown): OllamaProviderMetadata {
@@ -651,8 +657,13 @@ export class Agent {
             }
             currentText += part.text;
             const meta = ollamaMetadata(part.providerMetadata);
-            if (part.text !== '' && !(meta as { finalOnly?: boolean }).finalOnly) {
-              queue.push({ type: 'assistant_delta', text: part.text });
+            if (part.text !== '' && !meta.finalOnly) {
+              queue.push(
+                attachStreamDebugMeta<AgentEvent>(
+                  { type: 'assistant_delta', text: part.text },
+                  meta.streamDebug,
+                ),
+              );
             }
             continue;
           }
@@ -665,7 +676,15 @@ export class Agent {
           if (part.type === 'reasoning-delta') {
             if (reasoningStartedAt === null) reasoningStartedAt = Date.now();
             currentReasoning += part.text;
-            if (part.text !== '') queue.push({ type: 'thinking_delta', text: part.text });
+            if (part.text !== '') {
+              const meta = ollamaMetadata(part.providerMetadata);
+              queue.push(
+                attachStreamDebugMeta<AgentEvent>(
+                  { type: 'thinking_delta', text: part.text },
+                  meta.streamDebug,
+                ),
+              );
+            }
             if (!sawFirstOutput) {
               sawFirstOutput = true;
               runOptions.debug?.('model.first_chunk', {

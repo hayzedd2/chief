@@ -10,6 +10,7 @@ import type {
 } from '@ai-sdk/provider';
 import { createOllama } from 'ollama-ai-provider-v2';
 import type { ChatRequest, ChatResponse, Message, ToolCall } from 'ollama';
+import { logStreamDebug } from './streamDebug.js';
 
 export const KEEP_ALIVE = '30m';
 export const DEFAULT_MODEL = 'qwen3.5:4b';
@@ -268,7 +269,18 @@ class ChatClientLanguageModel implements LanguageModelV4 {
     warnings: [];
   }> {
     const request = this.buildRequest(options, true);
+    const connectStartedAt = Date.now();
+    logStreamDebug('model.request', {
+      model: this.modelId,
+      stream: request.stream,
+      think: Boolean(request.think),
+      toolCount: (request.tools ?? []).length,
+    });
     const result = await this.client.chat(request as ChatRequest & { stream: true });
+    logStreamDebug('model.connected', {
+      model: this.modelId,
+      elapsedMs: Date.now() - connectStartedAt,
+    });
     const inner = isChatStream(result)
       ? result
       : (async function* () {
@@ -284,18 +296,36 @@ class ChatClientLanguageModel implements LanguageModelV4 {
     async function* convert(): AsyncGenerator<LanguageModelV4StreamPart> {
       let final: ChatResponse | undefined;
       let hasToolCalls = false;
+      let chunkSeq = 0;
       yield { type: 'stream-start', warnings: [] };
       for await (const chunk of inner) {
         final = chunk;
+        const receivedAt = Date.now();
+        chunkSeq += 1;
+        const streamDebug = { seq: chunkSeq, receivedAt };
         const thinking = chunk.message?.thinking;
+        const delta = chunk.message?.content;
+        const chunkToolCalls = chunk.message?.tool_calls ?? [];
+        logStreamDebug('model.chunk', {
+          seq: chunkSeq,
+          at: receivedAt,
+          contentChars: typeof delta === 'string' ? delta.length : 0,
+          thinkingChars: typeof thinking === 'string' ? thinking.length : 0,
+          toolCalls: chunkToolCalls.length,
+          done: chunk.done === true,
+        });
         if (typeof thinking === 'string' && thinking !== '') {
           if (!reasoningStarted) {
             reasoningStarted = true;
             yield { type: 'reasoning-start', id: reasoningId };
           }
-          yield { type: 'reasoning-delta', id: reasoningId, delta: thinking };
+          yield {
+            type: 'reasoning-delta',
+            id: reasoningId,
+            delta: thinking,
+            providerMetadata: { ollama: { streamDebug } },
+          };
         }
-        const delta = chunk.message?.content;
         if (typeof delta === 'string' && delta !== '') {
           const finalOnly = chunk.done === true && !textStarted;
           if (!textStarted) {
@@ -306,10 +336,15 @@ class ChatClientLanguageModel implements LanguageModelV4 {
             type: 'text-delta',
             id: textId,
             delta,
-            ...(finalOnly ? { providerMetadata: { ollama: { finalOnly: true } } } : {}),
+            providerMetadata: {
+              ollama: {
+                ...(finalOnly ? { finalOnly: true } : {}),
+                streamDebug,
+              },
+            },
           };
         }
-        for (const rawCall of chunk.message?.tool_calls ?? []) {
+        for (const rawCall of chunkToolCalls) {
           const call = normalizeToolCall(rawCall as ToolCall & { id?: string });
           hasToolCalls = true;
           const args = JSON.stringify(call.arguments);
@@ -326,6 +361,16 @@ class ChatClientLanguageModel implements LanguageModelV4 {
       }
       if (textStarted) yield { type: 'text-end', id: textId };
       if (reasoningStarted) yield { type: 'reasoning-end', id: reasoningId };
+      logStreamDebug('model.end', {
+        model: modelId,
+        chunks: chunkSeq,
+        promptTokens: final?.prompt_eval_count ?? 0,
+        evalTokens: final?.eval_count ?? 0,
+        promptEvalMs: Math.round((final?.prompt_eval_duration ?? 0) / 1_000_000),
+        evalMs: Math.round((final?.eval_duration ?? 0) / 1_000_000),
+        totalMs: Math.round((final?.total_duration ?? 0) / 1_000_000),
+        toolCalls: hasToolCalls,
+      });
       const response =
         final ??
         ({
@@ -391,8 +436,19 @@ async function keepAliveFetch(
   if (init && typeof init.body === 'string') {
     try {
       const body = JSON.parse(init.body) as Record<string, unknown>;
-      if (body && typeof body === 'object' && typeof body.model === 'string' && body.keep_alive === undefined) {
-        init = { ...init, body: JSON.stringify({ ...body, keep_alive: KEEP_ALIVE }) };
+      if (body && typeof body === 'object' && typeof body.model === 'string') {
+        const keepAlive =
+          typeof body.keep_alive === 'string' ? body.keep_alive : KEEP_ALIVE;
+        logStreamDebug('http.request', {
+          url: String(input),
+          model: body.model,
+          stream: body.stream === true,
+          think: body.think === true,
+          keepAlive,
+        });
+        if (typeof body.keep_alive !== 'string') {
+          init = { ...init, body: JSON.stringify({ ...body, keep_alive: KEEP_ALIVE }) };
+        }
       }
     } catch {
       // Leave non-JSON request bodies untouched.
@@ -401,12 +457,141 @@ async function keepAliveFetch(
   return fetch(input, init);
 }
 
+class StreamDebugLanguageModel implements LanguageModelV4 {
+  readonly specificationVersion = 'v4' as const;
+  readonly provider: string;
+  readonly modelId: string;
+  readonly supportedUrls: LanguageModelV4['supportedUrls'];
+
+  constructor(private readonly inner: LanguageModelV4) {
+    this.provider = inner.provider;
+    this.modelId = inner.modelId;
+    this.supportedUrls = inner.supportedUrls;
+  }
+
+  doGenerate(options: LanguageModelV4CallOptions) {
+    return this.inner.doGenerate(options);
+  }
+
+  async doStream(options: LanguageModelV4CallOptions) {
+    const modelId = this.modelId;
+    const startedAt = Date.now();
+    logStreamDebug('model.request', {
+      model: modelId,
+      provider: this.provider,
+      stream: true,
+      toolCount: (options.tools ?? []).length,
+      temperature: options.temperature ?? 0,
+    });
+    const result = await this.inner.doStream(options);
+    logStreamDebug('model.connected', {
+      model: modelId,
+      elapsedMs: Date.now() - startedAt,
+    });
+    const reader = result.stream.getReader();
+    let seq = 0;
+    let chunks = 0;
+    let closed = false;
+    const stream = new ReadableStream<LanguageModelV4StreamPart>({
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            if (!closed) {
+              closed = true;
+              logStreamDebug('model.end', { model: modelId, chunks });
+            }
+            controller.close();
+            return;
+          }
+          const part = value;
+          const receivedAt = Date.now();
+          if (part.type === 'text-delta' || part.type === 'reasoning-delta') {
+            seq += 1;
+            chunks += 1;
+            const delta = part.delta;
+            logStreamDebug('model.chunk', {
+              seq,
+              at: receivedAt,
+              type: part.type,
+              chars: delta.length,
+            });
+            // ollama-ai-provider-v2 emits a zero-length text-delta after
+            // text-end when Ollama's final done chunk carries content: "".
+            // Forwarding it trips the AI SDK's strict part lifecycle with
+            // "text part <id> not found", so drop empty deltas here.
+            if (delta === '') return;
+            const existing =
+              part.providerMetadata &&
+              typeof part.providerMetadata.ollama === 'object' &&
+              part.providerMetadata.ollama !== null
+                ? (part.providerMetadata.ollama as Record<string, unknown>)
+                : {};
+            controller.enqueue({
+              ...part,
+              providerMetadata: {
+                ...(part.providerMetadata ?? {}),
+                ollama: { ...existing, streamDebug: { seq, receivedAt } },
+              },
+            });
+            return;
+          }
+          if (part.type === 'finish') {
+            const usage = part.usage as {
+              inputTokens?: { total?: number };
+              outputTokens?: { total?: number };
+            };
+            const meta =
+              part.providerMetadata &&
+              typeof part.providerMetadata.ollama === 'object' &&
+              part.providerMetadata.ollama !== null
+                ? (part.providerMetadata.ollama as Record<string, unknown>)
+                : {};
+            logStreamDebug('model.finish', {
+              model: modelId,
+              chunks,
+              promptTokens: usage?.inputTokens?.total ?? 0,
+              evalTokens: usage?.outputTokens?.total ?? 0,
+              promptEvalMs:
+                typeof meta.promptEvalDurationNs === 'number'
+                  ? Math.round(meta.promptEvalDurationNs / 1_000_000)
+                  : 0,
+              evalMs:
+                typeof meta.evalDurationNs === 'number'
+                  ? Math.round(meta.evalDurationNs / 1_000_000)
+                  : 0,
+            });
+          }
+          if (part.type === 'error') {
+            logStreamDebug('model.error', { model: modelId, chunks });
+          }
+          controller.enqueue(part);
+        } catch (error) {
+          if (!closed) {
+            closed = true;
+            logStreamDebug('model.error', { model: modelId, chunks });
+          }
+          controller.error(error);
+        }
+      },
+      cancel(reason) {
+        if (!closed) {
+          closed = true;
+          logStreamDebug('model.cancel', { model: modelId, chunks });
+        }
+        return reader.cancel(reason).catch(() => undefined);
+      },
+    });
+    return { ...result, stream };
+  }
+}
+
 export function createOllamaLanguageModel(modelId: string): LanguageModelV4 {
   const provider = createOllama({
     baseURL: ollamaBaseURL(),
     fetch: keepAliveFetch,
   });
-  return provider(modelId) as unknown as LanguageModelV4;
+  return new StreamDebugLanguageModel(provider(modelId) as unknown as LanguageModelV4);
 }
 
 export interface LanguageModelOptions {

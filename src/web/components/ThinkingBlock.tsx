@@ -2,6 +2,7 @@ import { ChevronDown } from 'lucide-react';
 import { useState } from 'react';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { formatDuration } from '@/lib/messageMetrics';
+import { noteStreamDebugRender } from '@/lib/streamDebug';
 import { cn } from '@/lib/utils';
 
 function thoughtDuration(durationMs: number): string {
@@ -17,6 +18,7 @@ export function ThinkingBlock({
   durationMs?: number;
   streaming?: boolean;
 }) {
+  noteStreamDebugRender('ThinkingBlock');
   const [open, setOpen] = useState(streaming);
 
   return (

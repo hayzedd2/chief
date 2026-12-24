@@ -10,6 +10,7 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { CodeBlock } from '@/components/CodeBlock';
 import { normalizeLanguage } from '@/lib/language';
+import { noteStreamDebugRender } from '@/lib/streamDebug';
 
 function flattenText(node: ReactNode): string {
   if (node === null || node === undefined || typeof node === 'boolean') return '';
@@ -165,6 +166,7 @@ export const Markdown = memo(function Markdown({
   children: string;
   streaming?: boolean;
 }) {
+  noteStreamDebugRender('Markdown');
   return (
     <div className="markdown-content text-[14px] leading-7 text-[#e0e0e0]">
       <StreamingContext.Provider value={streaming}>
