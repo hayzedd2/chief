@@ -159,6 +159,25 @@ const components: Components = {
   },
 };
 
+export const MARKDOWN_SURFACE_CLASS = 'markdown-content text-[14px] leading-7 text-[#e0e0e0]';
+
+export const MarkdownBlock = memo(function MarkdownBlock({
+  source,
+  streaming = false,
+}: {
+  source: string;
+  streaming?: boolean;
+}) {
+  noteStreamDebugRender('MarkdownBlock');
+  return (
+    <StreamingContext.Provider value={streaming}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+        {source}
+      </ReactMarkdown>
+    </StreamingContext.Provider>
+  );
+});
+
 export const Markdown = memo(function Markdown({
   children,
   streaming = false,
@@ -168,12 +187,8 @@ export const Markdown = memo(function Markdown({
 }) {
   noteStreamDebugRender('Markdown');
   return (
-    <div className="markdown-content text-[14px] leading-7 text-[#e0e0e0]">
-      <StreamingContext.Provider value={streaming}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-          {children}
-        </ReactMarkdown>
-      </StreamingContext.Provider>
+    <div className={MARKDOWN_SURFACE_CLASS}>
+      <MarkdownBlock source={children} streaming={streaming} />
     </div>
   );
 });

@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import { CopyButton } from '@/components/CopyButton';
-import { Markdown } from '@/components/Markdown';
+import { StreamingMarkdown } from '@/components/StreamingMarkdown';
 import { formatDuration, formatTokensPerSecond } from '@/lib/messageMetrics';
 import { noteStreamDebugRender } from '@/lib/streamDebug';
 
@@ -24,7 +24,7 @@ export const AssistantMessage = memo(function AssistantMessage({
 
   return (
     <div className="group/message">
-      <Markdown streaming={streaming}>{text}</Markdown>
+      <StreamingMarkdown streaming={streaming}>{text}</StreamingMarkdown>
       <div className="mt-2 flex items-center gap-2.5" role="group" aria-label="Message actions">
         {hasMetrics ? (
           <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">

@@ -114,6 +114,14 @@ function tokensFromEvents(events: readonly UiEvent[]): number {
   return 0;
 }
 
+type StreamDeltaType = 'thinking_delta' | 'assistant_delta';
+
+interface PendingStreamQueue {
+  chunks: Array<{ type: StreamDeltaType; text: string }>;
+  debug: StreamDebugRecord[];
+  frame: number | null;
+}
+
 export function useChat(): ChatController {
   const initialSessionRef = useRef<string | null>(
     typeof window === 'undefined' ? null : parseSessionPath(window.location.pathname),
@@ -148,6 +156,69 @@ export function useChat(): ChatController {
   const shellsRef = useRef<ShellInfo[]>([]);
   const shellsSeqRef = useRef(0);
   const seenEndedShellsRef = useRef<Set<string>>(new Set());
+  const streamQueueRef = useRef<PendingStreamQueue>({
+    chunks: [],
+    debug: [],
+    frame: null,
+  });
+
+  const cancelStreamFrame = useCallback((queue: PendingStreamQueue): void => {
+    if (queue.frame === null) return;
+    if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(queue.frame);
+    } else if (typeof window !== 'undefined') {
+      window.clearTimeout(queue.frame);
+    }
+    queue.frame = null;
+  }, []);
+
+  const flushStreamQueue = useCallback((): void => {
+    const queue = streamQueueRef.current;
+    cancelStreamFrame(queue);
+    if (queue.chunks.length === 0) return;
+    const chunks = queue.chunks;
+    queue.chunks = [];
+    const debugRecords = queue.debug;
+    queue.debug = [];
+    expectStreamDebugCommit(debugRecords);
+    setEvents((previous) => {
+      const next = previous.slice();
+      for (const chunk of chunks) {
+        const last = next[next.length - 1];
+        if (chunk.type === 'thinking_delta' && last?.type === 'thinking_delta') {
+          next[next.length - 1] = { ...last, text: last.text + chunk.text };
+        } else if (chunk.type === 'assistant_delta' && last?.type === 'assistant_delta') {
+          next[next.length - 1] = { ...last, text: last.text + chunk.text };
+        } else if (chunk.type === 'thinking_delta') {
+          next.push({ type: 'thinking_delta', text: chunk.text });
+        } else {
+          next.push({ type: 'assistant_delta', text: chunk.text });
+        }
+      }
+      return next;
+    });
+  }, [cancelStreamFrame]);
+
+  const queueStreamDelta = useCallback(
+    (type: StreamDeltaType, text: string, debugRecord: StreamDebugRecord | null): void => {
+      const queue = streamQueueRef.current;
+      queue.chunks.push({ type, text });
+      if (debugRecord) queue.debug.push(debugRecord);
+      if (queue.frame !== null) return;
+      const run = (): void => {
+        queue.frame = null;
+        flushStreamQueue();
+      };
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        queue.frame = window.requestAnimationFrame(run);
+      } else if (typeof window !== 'undefined') {
+        queue.frame = window.setTimeout(run, 16);
+      } else {
+        run();
+      }
+    },
+    [flushStreamQueue],
+  );
 
   const refreshFiles = useCallback(async (): Promise<string[]> => {
     const seq = filesSeqRef.current + 1;
@@ -456,6 +527,10 @@ export function useChat(): ChatController {
       abortRef.current = controller;
       stoppedRef.current = false;
       activeRef.current = true;
+      const streamQueue = streamQueueRef.current;
+      cancelStreamFrame(streamQueue);
+      streamQueue.chunks = [];
+      streamQueue.debug = [];
       startStreamDebugRun();
       setActive(true);
       setServerError(null);
@@ -463,78 +538,6 @@ export function useChat(): ChatController {
       let receivedAny = false;
       let receivedUserMessage = false;
       let sessionId = currentSessionIdRef.current;
-
-      // Coalesce streamed text so fast replies update the transcript ~30 times
-      // per second instead of triggering a full markdown render for every token.
-      let pendingDelta = '';
-      let deltaTimer: number | null = null;
-      let pendingThinking = '';
-      let thinkingTimer: number | null = null;
-      let pendingDeltaDebug: StreamDebugRecord[] = [];
-      let pendingThinkingDebug: StreamDebugRecord[] = [];
-      const flushPendingDelta = (): void => {
-        if (deltaTimer !== null) {
-          window.clearTimeout(deltaTimer);
-          deltaTimer = null;
-        }
-        const debugRecords = pendingDeltaDebug;
-        pendingDeltaDebug = [];
-        if (pendingDelta === '') return;
-        const text = pendingDelta;
-        pendingDelta = '';
-        expectStreamDebugCommit(debugRecords);
-        setEvents((previous) => {
-          const last = previous[previous.length - 1];
-          if (last?.type === 'assistant_delta') {
-            const next = previous.slice();
-            next[next.length - 1] = { ...last, text: last.text + text };
-            return next;
-          }
-          return [...previous, { type: 'assistant_delta', text }];
-        });
-      };
-      const queueDelta = (text: string, debugRecord?: StreamDebugRecord | null): void => {
-        pendingDelta += text;
-        if (debugRecord) pendingDeltaDebug.push(debugRecord);
-        if (deltaTimer !== null) return;
-        deltaTimer = window.setTimeout(() => {
-          deltaTimer = null;
-          flushPendingDelta();
-        }, 33);
-      };
-      const flushPendingThinking = (): void => {
-        if (thinkingTimer !== null) {
-          window.clearTimeout(thinkingTimer);
-          thinkingTimer = null;
-        }
-        const debugRecords = pendingThinkingDebug;
-        pendingThinkingDebug = [];
-        if (pendingThinking === '') return;
-        const text = pendingThinking;
-        pendingThinking = '';
-        expectStreamDebugCommit(debugRecords);
-        setEvents((previous) => {
-          const last = previous[previous.length - 1];
-          if (last?.type === 'thinking_delta') {
-            const next = previous.slice();
-            next[next.length - 1] = { ...last, text: last.text + text };
-            return next;
-          }
-          return [...previous, { type: 'thinking_delta', text }];
-        });
-      };
-      const queueThinkingDelta = (
-        text: string,
-        debugRecord?: StreamDebugRecord | null,
-      ): void => {
-        pendingThinking += text;
-        if (debugRecord) pendingThinkingDebug.push(debugRecord);
-        if (thinkingTimer !== null) return;
-        thinkingTimer = window.setTimeout(() => {
-          thinkingTimer = null;
-          flushPendingThinking();
-        }, 33);
-      };
 
       try {
         if (!sessionId) {
@@ -620,29 +623,28 @@ export function useChat(): ChatController {
 
             receivedAny = true;
             if (event.type === 'thinking_delta') {
-              flushPendingDelta();
               const debugRecord = recordBrowserStreamChunk(
                 'thinking',
                 event.text.length,
                 serverTiming,
                 readAt,
               );
-              queueThinkingDelta(event.text, debugRecord);
+              queueStreamDelta('thinking_delta', event.text, debugRecord);
               continue;
             }
             if (event.type === 'assistant_delta') {
-              flushPendingThinking();
               const debugRecord = recordBrowserStreamChunk(
                 'text',
                 event.text.length,
                 serverTiming,
                 readAt,
               );
-              queueDelta(event.text, debugRecord);
+              queueStreamDelta('assistant_delta', event.text, debugRecord);
               continue;
             }
-            flushPendingThinking();
-            flushPendingDelta();
+            // Non-delta events (usage, tool calls, final assistant text) must
+            // keep their position relative to pending streamed chunks.
+            flushStreamQueue();
 
             if (event.type === 'usage') {
               setTokens(event.totalTokens);
@@ -700,8 +702,7 @@ export function useChat(): ChatController {
         if (buffer.trim()) {
           processLine(buffer, Date.now());
         }
-        flushPendingThinking();
-        flushPendingDelta();
+        flushStreamQueue();
 
         if (stoppedRef.current && !sawInterrupted) {
           setEvents((previous) => [
@@ -717,8 +718,7 @@ export function useChat(): ChatController {
 
         return true;
       } catch (cause) {
-        flushPendingThinking();
-        flushPendingDelta();
+        flushStreamQueue();
         if (controller.signal.aborted || stoppedRef.current) {
           setEvents((previous) => [
             ...previous,
@@ -740,17 +740,8 @@ export function useChat(): ChatController {
         }
         return false;
       } finally {
-        flushPendingThinking();
-        flushPendingDelta();
+        flushStreamQueue();
         finishStreamDebugRun();
-        if (thinkingTimer !== null) {
-          window.clearTimeout(thinkingTimer);
-          thinkingTimer = null;
-        }
-        if (deltaTimer !== null) {
-          window.clearTimeout(deltaTimer);
-          deltaTimer = null;
-        }
         if (abortRef.current === controller) {
           abortRef.current = null;
         }
@@ -760,7 +751,16 @@ export function useChat(): ChatController {
         void refreshShells();
       }
     },
-    [model, refreshFiles, refreshSessions, refreshShells, think],
+    [
+      cancelStreamFrame,
+      flushStreamQueue,
+      model,
+      queueStreamDelta,
+      refreshFiles,
+      refreshSessions,
+      refreshShells,
+      think,
+    ],
   );
 
   const stop = useCallback(async () => {

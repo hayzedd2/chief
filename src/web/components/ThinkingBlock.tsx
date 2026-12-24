@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { formatDuration } from '@/lib/messageMetrics';
 import { noteStreamDebugRender } from '@/lib/streamDebug';
@@ -9,7 +9,7 @@ function thoughtDuration(durationMs: number): string {
   return formatDuration(durationMs).replace(/\.0s$/, 's');
 }
 
-export function ThinkingBlock({
+export const ThinkingBlock = memo(function ThinkingBlock({
   text,
   durationMs,
   streaming = false,
@@ -50,4 +50,4 @@ export function ThinkingBlock({
       </CollapsibleContent>
     </Collapsible>
   );
-}
+});
