@@ -305,6 +305,7 @@ export default function App() {
                 ) : (
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                     <SessionHeader
+                      sessionId={chat.currentSessionId}
                       projectName={chat.projectName}
                       title={sessionTitle}
                       titleStatus={sessionTitleStatus}

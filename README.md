@@ -21,7 +21,7 @@ In plain terms: you tell Chief what you want, it reads the project, proposes cha
 - **Ask structured questions.** For ambiguous work, `ask_user` lets the model present 2–4 options in a question card instead of guessing.
 - **Delegate focused work.** The `task` tool can spawn an isolated read-only explorer subagent or an executor subagent with focused instructions and its own step budget.
 - **Extend the harness.** Tools can be registered or wrapped through the tool registry, and a small ordered event bus exposes lifecycle hooks for cross-cutting extensions.
-- **Debug if you need to.** Every raw model response is written to `logs/session-<timestamp>.jsonl`.
+- **Debug if you need to.** Every raw model response is written to `logs/session-<timestamp>.jsonl`. The **Model debug** button in a session header shows recent run and title calls with latency, prompt-cache, validation, and retry details.
 
 ## Requirements
 
@@ -134,6 +134,7 @@ The `shell` tool runs commands with `/bin/sh -c` from the project folder. It is 
 | `CHIEF_LOG_REQUESTS` | off | Set to `1` to print full outgoing model requests to the server console. |
 | `CHIEF_TITLES` | `llm` | Set to `first-message` to skip background model titles and use the trimmed first message as the title. |
 | `CHIEF_TITLE_MODEL` | active model | Optional Ollama model for background title generation. |
+| `CHIEF_TITLE_VARIANT` | `plain` | Set to `structured` to request titles as JSON limited to a `title` field. |
 | `CHIEF_TITLE_TIMEOUT_MS` | `20000` | Timeout in milliseconds for each background title attempt. |
 | `CHIEF_PROJECT` | current folder | Starting project folder for the server (overridden by `--project`). |
 | `CHIEF_DB_PATH` | `./data/chief.db` | Where the SQLite chat database is stored. |
@@ -224,8 +225,9 @@ src/
   project.ts      folder validation and file listing
   server.ts       HTTP/SSE API and static UI server
   sessions.ts     session event and message bookkeeping
+  titleQuality.ts title prompts, validation, structured output, and fallbacks
   titleQueue.ts   background session title scheduling and retries
-  titles.ts       title prompt, sanitizer, and model request
+  titles.ts       title model client type
   shells.ts       background process manager, output buffers, stop handling
   smoke.ts        real-model tool-calling check
   tools.ts        tool registry, file sandbox, and built-in tools

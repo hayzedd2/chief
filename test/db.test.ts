@@ -31,7 +31,7 @@ describe('ChiefDatabase migrations', () => {
   it('creates the schema with WAL, foreign keys, and a recorded user_version', () => {
     const db = new ChiefDatabase(dbPath);
     try {
-      expect(db.getSchemaVersion()).toBe(3);
+      expect(db.getSchemaVersion()).toBe(4);
       expect(db.connection.pragma('journal_mode', { simple: true })).toBe('wal');
       expect(db.connection.pragma('foreign_keys', { simple: true })).toBe(1);
 
@@ -58,7 +58,7 @@ describe('ChiefDatabase migrations', () => {
 
     const second = new ChiefDatabase(dbPath);
     try {
-      expect(second.getSchemaVersion()).toBe(3);
+      expect(second.getSchemaVersion()).toBe(4);
       expect(second.getSession(session.id)).toMatchObject({
         id: session.id,
         title: 'Saved',
@@ -91,7 +91,7 @@ describe('ChiefDatabase migrations', () => {
 
     const db = openDatabase(dbPath);
     try {
-      expect(db.getSchemaVersion()).toBe(3);
+      expect(db.getSchemaVersion()).toBe(4);
       expect(db.getSession('legacy-session')).toMatchObject({
         id: 'legacy-session',
         title: 'Old chat',
@@ -124,7 +124,7 @@ describe('ChiefDatabase migrations', () => {
 
     const db = openDatabase(dbPath);
     try {
-      expect(db.getSchemaVersion()).toBe(3);
+      expect(db.getSchemaVersion()).toBe(4);
       expect(db.getSession('legacy')).toMatchObject({
         title: 'Old chat',
         title_status: 'done',
@@ -134,6 +134,39 @@ describe('ChiefDatabase migrations', () => {
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'model_calls'")
         .get() as { name: string } | undefined;
       expect(modelCalls?.name).toBe('model_calls');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('migrates version 3 model calls to add detail storage', async () => {
+    await mkdir(path.dirname(dbPath), { recursive: true });
+    const legacy = new Database(dbPath);
+    legacy.exec(`
+      CREATE TABLE model_calls (
+        id TEXT PRIMARY KEY,
+        session_id TEXT,
+        kind TEXT NOT NULL DEFAULT 'run',
+        created_at TEXT NOT NULL,
+        duration_ms INTEGER,
+        outcome TEXT
+      );
+      INSERT INTO model_calls (id, session_id, kind, created_at, duration_ms, outcome)
+      VALUES ('call-1', 'legacy-session', 'run', '2026-12-20T00:00:00.000Z', 12, 'finished');
+    `);
+    legacy.pragma('user_version = 3');
+    legacy.close();
+
+    const db = openDatabase(dbPath);
+    try {
+      expect(db.getSchemaVersion()).toBe(4);
+      const columns = db.connection.prepare('PRAGMA table_info(model_calls)').all() as Array<{
+        name: string;
+      }>;
+      expect(columns.map((column) => column.name)).toContain('detail');
+      expect(db.listModelCalls('legacy-session')).toMatchObject([
+        { id: 'call-1', detail: null, outcome: 'finished' },
+      ]);
     } finally {
       db.close();
     }
@@ -272,7 +305,7 @@ describe('ChiefDatabase sessions, events, and messages', () => {
     }
   });
 
-  it('reads title input from the first user message and final assistant reply', () => {
+  it('reads title input from the first user message and first assistant reply', () => {
     const db = new ChiefDatabase(':memory:', { now: timestampClock() });
     try {
       const session = db.createSession();
@@ -298,7 +331,7 @@ describe('ChiefDatabase sessions, events, and messages', () => {
 
       expect(db.titleInput(session.id)).toEqual({
         first: 'first message',
-        reply: 'final reply',
+        reply: 'older reply',
         attempts: 0,
       });
       db.recordTitleAttempt(session.id);
@@ -312,21 +345,70 @@ describe('ChiefDatabase sessions, events, and messages', () => {
     }
   });
 
-  it('records run and title model calls separately', () => {
+  it('includes up to three distinct files touched before the first done event', () => {
     const db = new ChiefDatabase(':memory:', { now: timestampClock() });
     try {
-      db.recordModelCall('session-1', 'run', 123, 'finished');
-      db.recordModelCall('session-1', 'title', 45, 'generated');
+      const session = db.createSession();
+      db.appendStep(session.id, {
+        events: [
+          { type: 'tool_start', id: '1', name: 'read_file', args: { path: 'src/a.ts' } },
+          { type: 'tool_start', id: '2', name: 'write_file', args: { path: 'src/b.ts' } },
+          { type: 'tool_start', id: '3', name: 'read_file', args: { path: 'src/a.ts' } },
+          { type: 'tool_start', id: '4', name: 'shell', args: { command: 'ls' } },
+          { type: 'tool_start', id: '5', name: 'edit_file', args: { path: 'src/c.ts' } },
+          { type: 'done' },
+          { type: 'tool_start', id: '6', name: 'read_file', args: { path: 'src/later.ts' } },
+        ],
+        messages: [
+          { role: 'user', content: 'Fix the parser crash' },
+          { role: 'assistant', content: 'Fixed.' },
+        ],
+      });
 
-      const rows = db.connection
-        .prepare(
-          'SELECT session_id, kind, duration_ms, outcome FROM model_calls ORDER BY created_at, id',
-        )
-        .all();
-      expect(rows).toEqual([
-        { session_id: 'session-1', kind: 'run', duration_ms: 123, outcome: 'finished' },
-        { session_id: 'session-1', kind: 'title', duration_ms: 45, outcome: 'generated' },
-      ]);
+      expect(db.titleInput(session.id)).toEqual({
+        files: ['src/a.ts', 'src/b.ts', 'src/c.ts'],
+        first: 'Fix the parser crash',
+        reply: 'Fixed.',
+        attempts: 0,
+      });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('records model calls with detail and lists them newest first per session', () => {
+    const db = new ChiefDatabase(':memory:', { now: timestampClock() });
+    try {
+      db.recordModelCall('session-1', 'run', 123, 'finished', {
+        promptTokens: 2048,
+        cachedPromptTokens: 0,
+      });
+      db.recordModelCall('session-1', 'title', 45, 'generated', { attempt: 1 });
+      db.recordModelCall('session-2', 'run', 10, 'failed');
+
+      const rows = db.listModelCalls('session-1');
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toMatchObject({
+        session_id: 'session-1',
+        kind: 'title',
+        duration_ms: 45,
+        outcome: 'generated',
+      });
+      expect(JSON.parse(rows[0]!.detail!)).toEqual({ attempt: 1 });
+      expect(rows[1]).toMatchObject({
+        session_id: 'session-1',
+        kind: 'run',
+        duration_ms: 123,
+        outcome: 'finished',
+      });
+      expect(JSON.parse(rows[1]!.detail!)).toEqual({
+        promptTokens: 2048,
+        cachedPromptTokens: 0,
+      });
+
+      const other = db.listModelCalls('session-2');
+      expect(other).toMatchObject([{ kind: 'run', outcome: 'failed', detail: null }]);
+      expect(db.listModelCalls('missing')).toEqual([]);
     } finally {
       db.close();
     }

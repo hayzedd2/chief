@@ -5,6 +5,7 @@ import {
   Plus,
   Brain,
 } from 'lucide-react';
+import { ModelCallsDrawer } from '@/components/ModelCallsDrawer';
 import { SessionTitleText } from '@/components/SessionTitleText';
 import { SidebarRevealTrigger } from '@/components/SidebarRevealTrigger';
 import { Button } from '@/components/ui/button';
@@ -20,6 +21,7 @@ import { getContextUsage } from '@/lib/contextUsage';
 import { cn } from '@/lib/utils';
 
 interface SessionHeaderProps {
+  sessionId?: string | null;
   projectName: string;
   title: string;
   titleStatus: TitleStatus;
@@ -42,6 +44,7 @@ function formatTokens(count: number): string {
 }
 
 export function SessionHeader({
+  sessionId,
   projectName,
   title,
   titleStatus,
@@ -127,6 +130,7 @@ export function SessionHeader({
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
+        <ModelCallsDrawer sessionId={sessionId} />
         <div
           title={`${tokens.toLocaleString()} of ${contextSize.toLocaleString()} context tokens used (${contextUsage.percent}%)`}
           className="inline-flex items-center gap-1.5 px-1.5 py-1 text-[12px] text-[#9a9a9a]"

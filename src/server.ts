@@ -22,7 +22,8 @@ import { repairAllSessions, repairInterruptedSession } from './sessions.js';
 import { ShellManager } from './shells.js';
 import { createToolRegistry } from './tools.js';
 import { TitleQueue } from './titleQueue.js';
-import { fallbackTitle, type TitleChat } from './titles.js';
+import type { TitleChat } from './titles.js';
+import { qualityFallback } from './titleQuality.js';
 import {
   getStreamDebugMeta,
   logStreamDebug,
@@ -633,7 +634,7 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
         }
 
         if (titleMode === 'first-message') {
-          db.finishTitle(sessionId, fallbackTitle(rawPrompt), 'fallback');
+          db.finishTitle(sessionId, qualityFallback(rawPrompt), 'fallback');
         }
 
         try {
@@ -730,6 +731,21 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
             res.end();
           }
         }
+        return;
+      }
+
+      const callsMatch = pathname.match(/^\/sessions\/([^/]+)\/model-calls$/);
+      if (method === 'GET' && callsMatch) {
+        const id = decodeSegment(callsMatch[1]!);
+        if (!id) {
+          sendJson(res, 400, { error: 'Invalid session id.' });
+          return;
+        }
+        if (!db.getSession(id)) {
+          sendJson(res, 404, { error: 'Session not found.' });
+          return;
+        }
+        sendJson(res, 200, db.listModelCalls(id));
         return;
       }
 

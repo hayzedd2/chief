@@ -9,10 +9,9 @@ import { INTERRUPTED_TOOL_OUTPUT, type UiEvent } from '../src/events.js';
 import type { NativeFolderPickResult } from '../src/project.js';
 import { createChiefServer } from '../src/server.js';
 import {
-  fallbackTitle,
-  TITLE_SYSTEM,
   type TitleChat,
 } from '../src/titles.js';
+import { qualityFallback as fallbackTitle, QUALITY_SYSTEM as TITLE_SYSTEM } from '../src/titleQuality.js';
 
 interface ScriptToolCall {
   name: string;
@@ -30,6 +29,8 @@ interface ScriptResponse {
   chunks?: Array<string | ScriptChunk>;
   total_duration?: number;
   prompt_eval_count?: number;
+  prompt_eval_duration?: number;
+  prompt_eval_cached_count?: number;
   eval_count?: number;
   eval_duration?: number;
 }
@@ -78,7 +79,10 @@ class ScriptedClient implements ChatClient {
       }),
     );
 
-    const build = (content: string, done: boolean): ChatResponse => ({
+    const build = (
+      content: string,
+      done: boolean,
+    ): ChatResponse & { prompt_eval_cached_count?: number } => ({
       model: request.model,
       created_at: new Date('2026-12-20T00:00:00.000Z'),
       message: {
@@ -91,7 +95,10 @@ class ScriptedClient implements ChatClient {
       total_duration: done ? (next.total_duration ?? 0) : 0,
       load_duration: 0,
       prompt_eval_count: done ? (next.prompt_eval_count ?? 0) : 0,
-      prompt_eval_duration: 0,
+      prompt_eval_duration: done ? (next.prompt_eval_duration ?? 0) : 0,
+      ...(done && next.prompt_eval_cached_count !== undefined
+        ? { prompt_eval_cached_count: next.prompt_eval_cached_count }
+        : {}),
       eval_count: done ? (next.eval_count ?? 0) : 0,
       eval_duration: done ? (next.eval_duration ?? 0) : 0,
     });
@@ -1189,7 +1196,7 @@ describe('session API', () => {
         {
           role: 'user',
           content:
-            'Please fix the session title generation flow\n\nAssistant reply:\nDone.',
+            'Please fix the session title generation flow',
         },
       ]);
       expect(client.requests).toHaveLength(1);
@@ -1216,6 +1223,63 @@ describe('session API', () => {
     } finally {
       if (previousModel === undefined) delete process.env.CHIEF_TITLE_MODEL;
       else process.env.CHIEF_TITLE_MODEL = previousModel;
+    }
+  });
+
+  it('returns recorded run and title model-call diagnostics for a session', async () => {
+    const titleChat: TitleChat = async () => titleResponse('Fix parser crash');
+    const { baseUrl, close } = await startServer(
+      [
+        {
+          content: 'Fixed the parser.',
+          total_duration: 2_500_000_000,
+          prompt_eval_count: 2_048,
+          prompt_eval_cached_count: 0,
+          prompt_eval_duration: 120_000_000,
+          eval_count: 20,
+          eval_duration: 1_000_000_000,
+        },
+      ],
+      {},
+      { titleChat },
+    );
+    try {
+      const session = await createSession(baseUrl);
+      await postChat(baseUrl, session.id, 'Fix the parser crash');
+
+      let calls: Array<Record<string, any>> = [];
+      await waitFor(async () => {
+        const response = await fetch(`${baseUrl}/sessions/${session.id}/model-calls`);
+        expect(response.status).toBe(200);
+        calls = await json<Array<Record<string, any>>>(response);
+        return calls.some(
+          (call) => call.kind === 'title' && call.outcome === 'generated',
+        );
+      }, 4_000);
+
+      const runCall = calls.find((call) => call.kind === 'run');
+      expect(runCall).toMatchObject({ outcome: 'finished' });
+      expect(runCall!.duration_ms).toBeGreaterThan(0);
+      expect(JSON.parse(runCall!.detail)).toMatchObject({
+        promptTokens: 2_048,
+        cachedPromptTokens: 0,
+        promptEvalMs: 120,
+      });
+
+      const titleCall = calls.find((call) => call.kind === 'title');
+      expect(titleCall).toMatchObject({ outcome: 'generated' });
+      expect(JSON.parse(titleCall!.detail)).toMatchObject({
+        variant: 'plain',
+        raw: 'Fix parser crash',
+        sanitized: 'Fix parser crash',
+        reason: null,
+        attempt: 1,
+      });
+
+      expect((await fetch(`${baseUrl}/sessions/missing/model-calls`)).status).toBe(404);
+      expect((await fetch(`${baseUrl}/sessions/%E0%A4%A/model-calls`)).status).toBe(400);
+    } finally {
+      await close();
     }
   });
 

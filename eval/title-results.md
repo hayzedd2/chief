@@ -12,6 +12,7 @@ three requests.
 
 Plain is the proposed default. Results reflect one local run. Keyword matching
 is a coarse proxy for title quality, and cache warmth and request order can
-affect latency. The production queue has not yet been switched to these functions.
+affect latency. The production queue now uses these functions, with plain as the
+default and structured available through `CHIEF_TITLE_VARIANT=structured`.
 
 Run `npm run title:eval` to repeat the evaluation.

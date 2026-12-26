@@ -25,6 +25,7 @@ export interface SessionSummary {
 }
 
 export interface ModelCallRow {
+  detail: string | null;
   id: string;
   session_id: string | null;
   kind: 'run' | 'title';
@@ -75,6 +76,9 @@ export interface ChiefDatabaseOptions {
 }
 
 type Migration = (db: Database.Database) => void;
+
+const FILE_TOOL_NAMES = new Set(['read_file', 'write_file', 'edit_file', 'delete_path']);
+const MAX_TITLE_FILES = 3;
 
 const MIGRATIONS: Migration[] = [
   (db) => {
@@ -145,6 +149,7 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX idx_model_calls_session_created ON model_calls(session_id, created_at);
     `);
   },
+  (db) => { db.exec('ALTER TABLE model_calls ADD COLUMN detail TEXT'); },
 ];
 
 /** Resolve the SQLite path from an explicit path, CHIEF_DB_PATH, or the default. */
@@ -323,7 +328,7 @@ export class ChiefDatabase {
 
   titleInput(
     id: string,
-  ): { first: string; reply: string; attempts: number } | undefined {
+  ): { first: string; reply: string; attempts: number; files?: string[] } | undefined {
     const session = this.connection
       .prepare(
         `SELECT title_attempts FROM sessions
@@ -347,11 +352,36 @@ export class ChiefDatabase {
          WHERE session_id = ? AND role = 'assistant'
            AND (tool_calls IS NULL OR tool_calls = '[]')
            AND content != ''
-         ORDER BY seq DESC LIMIT 1`,
+         ORDER BY seq ASC LIMIT 1`,
       )
       .get(id) as { content: string } | undefined;
 
+    const files = new Set<string>();
+    const events = this.connection
+      .prepare(
+        `SELECT type, payload FROM events
+         WHERE session_id = ? AND type IN ('tool_start', 'done')
+         ORDER BY seq ASC`,
+      )
+      .all(id) as Array<{ type: string; payload: string }>;
+    for (const event of events) {
+      if (event.type === 'done') break;
+      const payload = parseJson(event.payload) as
+        | { name?: unknown; args?: { path?: unknown } }
+        | null;
+      const name = typeof payload?.name === 'string' ? payload.name : '';
+      const filePath = payload?.args?.path;
+      if (
+        FILE_TOOL_NAMES.has(name) &&
+        typeof filePath === 'string' &&
+        filePath.trim() !== ''
+      ) {
+        files.add(filePath.trim());
+        if (files.size === MAX_TITLE_FILES) break;
+      }
+    }
     return {
+      ...(files.size > 0 ? { files: [...files] } : {}),
       first: first.content,
       reply: reply?.content ?? '',
       attempts: session.title_attempts,
@@ -372,13 +402,20 @@ export class ChiefDatabase {
     kind: 'run' | 'title',
     durationMs: number,
     outcome: string,
+    detail?: Record<string, unknown>,
   ): void {
     this.connection
       .prepare(
-        `INSERT INTO model_calls (id, session_id, kind, created_at, duration_ms, outcome)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO model_calls (id, session_id, kind, created_at, duration_ms, outcome, detail)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(randomUUID(), sessionId, kind, this.now(), durationMs, outcome);
+      .run(randomUUID(), sessionId, kind, this.now(), durationMs, outcome, detail ? JSON.stringify(detail) : null);
+  }
+
+  listModelCalls(sessionId: string): ModelCallRow[] {
+    return this.connection.prepare(
+      'SELECT * FROM model_calls WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 200',
+    ).all(sessionId) as ModelCallRow[];
   }
 
   deleteSession(id: string): boolean {

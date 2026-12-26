@@ -1,4 +1,4 @@
-import type { ChatResponse } from 'ollama';
+import type { ChatRequest, ChatResponse } from 'ollama';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ChiefDatabase } from '../src/db.js';
 import {
@@ -7,7 +7,8 @@ import {
   DEFAULT_TITLE_TIMEOUT_MS,
   TitleQueue,
 } from '../src/titleQueue.js';
-import { fallbackTitle, type TitleChat } from '../src/titles.js';
+import type { TitleChat } from '../src/titles.js';
+import { qualityFallback as fallbackTitle } from '../src/titleQuality.js';
 
 const databases: ChiefDatabase[] = [];
 
@@ -322,7 +323,136 @@ describe('TitleQueue', () => {
       title: fallbackTitle('Fix invalid title output'),
       title_source: 'fallback',
     });
-    expect(modelCalls(db).map((call) => call.outcome)).toEqual(['failed', 'invalid']);
+    expect(modelCalls(db).map((call) => call.outcome)).toEqual(['failed', 'invalid', 'invalid']);
+    const firstDetail = db.connection
+      .prepare("SELECT detail FROM model_calls WHERE kind = 'title' ORDER BY rowid LIMIT 1")
+      .get() as { detail: string };
+    expect(JSON.parse(firstDetail.detail)).toMatchObject({
+      attempt: 1,
+      sanitized: null,
+      reason: null,
+      error: 'Ollama unavailable',
+    });
+    queue.close();
+  });
+
+  it('retries invalid structured titles and records diagnostics for both attempts', async () => {
+    const db = createDb();
+    const first = 'Fix the broken title validation';
+    const session = pendingSession(db, first, 'Done.');
+    const requests: ChatRequest[] = [];
+    let calls = 0;
+    const chat: TitleChat = async (request) => {
+      requests.push(structuredClone(request));
+      calls += 1;
+      return calls === 1
+        ? titleResponse(JSON.stringify({ title: 'one two three four five six seven' }))
+        : titleResponse(JSON.stringify({ title: 'Fix broken title validation' }));
+    };
+    const queue = new TitleQueue({
+      db,
+      chat,
+      model: () => 'm',
+      variant: 'structured',
+      graceMs: 10,
+    });
+
+    queue.resume();
+    await waitFor(() => db.getSession(session.id)?.title_status === 'done');
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]!.format).toEqual({
+      type: 'object',
+      properties: { title: { type: 'string' } },
+      required: ['title'],
+    });
+    expect(requests[0]!.messages[1]?.content).toBe(first);
+    expect(requests[1]!.messages[1]?.content).toBe(
+      `${first}\nReturn only a specific 2–5 word task title.`,
+    );
+    expect(db.getSession(session.id)).toMatchObject({
+      title: 'Fix broken title validation',
+      title_source: 'generated',
+    });
+    expect(titleAttempts(db, session.id)).toBe(2);
+
+    const rows = db.connection
+      .prepare("SELECT outcome, detail FROM model_calls WHERE kind = 'title' ORDER BY rowid")
+      .all() as Array<{ outcome: string; detail: string }>;
+    expect(rows.map((row) => row.outcome)).toEqual(['invalid', 'generated']);
+    expect(JSON.parse(rows[0]!.detail)).toMatchObject({
+      variant: 'structured',
+      raw: '{"title":"one two three four five six seven"}',
+      sanitized: null,
+      reason: 'too-many-words',
+      attempt: 1,
+    });
+    expect(JSON.parse(rows[1]!.detail)).toMatchObject({
+      variant: 'structured',
+      sanitized: 'Fix broken title validation',
+      reason: null,
+      attempt: 2,
+    });
+    expect(JSON.parse(rows[1]!.detail)).not.toHaveProperty('error');
+    queue.close();
+  });
+
+  it('reads the title variant from CHIEF_TITLE_VARIANT when no option is given', async () => {
+    const previous = process.env.CHIEF_TITLE_VARIANT;
+    process.env.CHIEF_TITLE_VARIANT = 'structured';
+    try {
+      const db = createDb();
+      const session = pendingSession(db, 'Fix structured environment title');
+      const requests: ChatRequest[] = [];
+      const chat: TitleChat = async (request) => {
+        requests.push(structuredClone(request));
+        return titleResponse(JSON.stringify({ title: 'Fix environment title' }));
+      };
+      const queue = new TitleQueue({
+        db,
+        chat,
+        model: () => 'm',
+        graceMs: 10,
+      });
+
+      queue.resume();
+      await waitFor(() => db.getSession(session.id)?.title_status === 'done');
+      expect(requests[0]!.format).toMatchObject({ type: 'object' });
+      expect(db.getSession(session.id)?.title).toBe('Fix environment title');
+      queue.close();
+    } finally {
+      if (previous === undefined) delete process.env.CHIEF_TITLE_VARIANT;
+      else process.env.CHIEF_TITLE_VARIANT = previous;
+    }
+  });
+
+  it('gives each retry attempt its own timeout', async () => {
+    const db = createDb();
+    const session = pendingSession(db, 'Fix timeout reset between title attempts');
+    let calls = 0;
+    const chat: TitleChat = async () => {
+      calls += 1;
+      await sleep(350);
+      return calls === 1
+        ? titleResponse('one two three four five six seven')
+        : titleResponse('Fix timeout retry');
+    };
+    const queue = new TitleQueue({
+      db,
+      chat,
+      model: () => 'm',
+      graceMs: 10,
+      timeoutMs: 600,
+    });
+
+    queue.resume();
+    await waitFor(() => db.getSession(session.id)?.title_status === 'done', 2_500);
+    expect(calls).toBe(2);
+    expect(db.getSession(session.id)).toMatchObject({
+      title: 'Fix timeout retry',
+      title_source: 'generated',
+    });
+    expect(modelCalls(db).map((call) => call.outcome)).toEqual(['invalid', 'generated']);
     queue.close();
   });
 

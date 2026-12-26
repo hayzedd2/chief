@@ -1,11 +1,20 @@
 import type { ChiefDatabase } from './db.js';
-import { fallbackTitle, generateTitle, type TitleChat } from './titles.js';
+import type { TitleChat } from './titles.js';
+import {
+  buildTitleInput,
+  extractTitle,
+  qualityFallback,
+  qualityRequest,
+  validateTitle,
+  type TitleVariant,
+} from './titleQuality.js';
 
 export type TitleMode = 'llm' | 'first-message';
 
 export const DEFAULT_TITLE_GRACE_MS = 1_500;
 export const DEFAULT_TITLE_TIMEOUT_MS = 20_000;
 export const DEFAULT_TITLE_MAX_ATTEMPTS = 3;
+const MAX_RETRIES_PER_JOB = 2;
 
 type TitleDatabase = Pick<
   ChiefDatabase,
@@ -21,6 +30,7 @@ export interface TitleQueueOptions {
   chat: TitleChat;
   model: () => string;
   mode?: TitleMode;
+  variant?: TitleVariant;
   graceMs?: number;
   timeoutMs?: number;
   maxAttempts?: number;
@@ -31,7 +41,10 @@ interface ActiveJob {
   id: string;
   controller: AbortController;
   preempted: boolean;
-  timedOut: boolean;
+}
+
+function configuredVariant(): TitleVariant {
+  return process.env.CHIEF_TITLE_VARIANT === 'structured' ? 'structured' : 'plain';
 }
 
 /**
@@ -39,7 +52,8 @@ interface ActiveJob {
  *
  * It is deliberately separate from the chat run lock: title work never blocks a
  * run, and a run start preempts any in-flight title request. Only one title
- * request is active at a time, and a session is never queued twice.
+ * request is active at a time, and a session is never queued twice. Invalid
+ * model output is retried with a stronger prompt before falling back.
  */
 export class TitleQueue {
   private paused = false;
@@ -48,12 +62,14 @@ export class TitleQueue {
   private active?: ActiveJob;
   private readonly inFlight = new Set<string>();
   private readonly mode: TitleMode;
+  private readonly variant: TitleVariant;
   private readonly graceMs: number;
   private readonly timeoutMs: number;
   private readonly maxAttempts: number;
 
   constructor(private readonly options: TitleQueueOptions) {
     this.mode = options.mode ?? 'llm';
+    this.variant = options.variant ?? configuredVariant();
     this.graceMs = options.graceMs ?? DEFAULT_TITLE_GRACE_MS;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TITLE_TIMEOUT_MS;
     this.maxAttempts = options.maxAttempts ?? DEFAULT_TITLE_MAX_ATTEMPTS;
@@ -115,9 +131,7 @@ export class TitleQueue {
     return undefined;
   }
 
-  private schedule(
-    delay = this.mode === 'first-message' ? 0 : this.graceMs,
-  ): void {
+  private schedule(delay = this.mode === 'first-message' ? 0 : this.graceMs): void {
     if (
       this.closed ||
       this.paused ||
@@ -143,7 +157,7 @@ export class TitleQueue {
     const { db } = this.options;
     const { id, input } = next;
     const fallback = (): boolean =>
-      db.finishTitle(id, fallbackTitle(input.first), 'fallback');
+      db.finishTitle(id, qualityFallback(input.first), 'fallback');
 
     if (this.mode === 'first-message' || input.attempts >= this.maxAttempts) {
       fallback();
@@ -151,65 +165,109 @@ export class TitleQueue {
       return;
     }
 
-    const controller = new AbortController();
     const job: ActiveJob = {
       id,
-      controller,
+      controller: new AbortController(),
       preempted: false,
-      timedOut: false,
     };
     this.active = job;
     this.inFlight.add(id);
-    db.recordTitleAttempt(id);
+    const titleInput = buildTitleInput(input.first, input.files, input.reply);
+    const variant = this.variant;
 
-    const started = Date.now();
-    const timeout = setTimeout(() => {
-      if (this.active === job && !job.preempted) {
-        job.timedOut = true;
-        controller.abort();
-      }
-    }, this.timeoutMs);
-    timeout.unref?.();
-
-    let outcome = 'failed';
     try {
-      const title = await generateTitle(
-        this.options.chat,
-        this.options.model(),
-        input.first,
-        input.reply,
-        controller.signal,
-      );
-      if (job.preempted || this.closed) {
-        outcome = 'preempted';
-      } else if (job.timedOut || controller.signal.aborted) {
-        outcome = 'timeout';
-        fallback();
-      } else if (title) {
-        outcome = db.finishTitle(id, title, 'generated')
-          ? 'generated'
-          : 'discarded';
-      } else {
-        outcome = 'invalid';
-        fallback();
+      for (
+        let retry = 0;
+        retry < MAX_RETRIES_PER_JOB && input.attempts + retry < this.maxAttempts;
+        retry += 1
+      ) {
+        if (job.preempted || this.closed) break;
+
+        const controller = new AbortController();
+        job.controller = controller;
+        const timeout = setTimeout(() => {
+          if (this.active === job && !job.preempted && !this.closed) {
+            controller.abort();
+          }
+        }, this.timeoutMs);
+        timeout.unref?.();
+
+        db.recordTitleAttempt(id);
+        const attempt = input.attempts + retry + 1;
+        const callStarted = Date.now();
+        let raw = '';
+        let title: string | null = null;
+        let reason: string | null = null;
+        let error: string | undefined;
+        let outcome = 'failed';
+        let detachAbort = (): void => {};
+
+        try {
+          // Race even an injected client that ignores cancellation.
+          const cancelled = new Promise<null>((resolve) => {
+            if (controller.signal.aborted) {
+              resolve(null);
+              return;
+            }
+            const onAbort = (): void => resolve(null);
+            controller.signal.addEventListener('abort', onAbort, { once: true });
+            detachAbort = () => controller.signal.removeEventListener('abort', onAbort);
+          });
+          const response = await Promise.race([
+            this.options.chat(
+              qualityRequest(this.options.model(), titleInput, variant, retry > 0),
+              controller.signal,
+            ),
+            cancelled,
+          ]);
+          if (!response || job.preempted || this.closed || controller.signal.aborted) {
+            outcome = job.preempted || this.closed ? 'preempted' : 'timeout';
+          } else {
+            raw = response.message?.content ?? '';
+            const result = validateTitle(extractTitle(raw, variant), input.first);
+            title = result.title;
+            reason = result.reason;
+            outcome = title ? 'generated' : 'invalid';
+          }
+        } catch (cause) {
+          if (job.preempted || this.closed) {
+            outcome = 'preempted';
+          } else if (controller.signal.aborted) {
+            outcome = 'timeout';
+          } else {
+            outcome = 'failed';
+            error = cause instanceof Error ? cause.message : String(cause);
+          }
+        } finally {
+          detachAbort();
+          clearTimeout(timeout);
+        }
+
+        if (title && !job.preempted && !this.closed) {
+          outcome = db.finishTitle(id, title, 'generated') ? 'generated' : 'discarded';
+        }
+        try {
+          db.recordModelCall(id, 'title', Date.now() - callStarted, outcome, {
+            variant,
+            raw,
+            sanitized: title,
+            reason,
+            attempt,
+            ...(error ? { error } : {}),
+          });
+        } catch {
+          // Diagnostics must never affect title scheduling.
+        }
+
+        if (job.preempted || this.closed) return;
+        if (title) return;
+        if (outcome !== 'invalid') {
+          fallback();
+          return;
+        }
       }
-    } catch {
-      if (job.preempted || this.closed) {
-        outcome = 'preempted';
-      } else if (job.timedOut || controller.signal.aborted) {
-        outcome = 'timeout';
-        fallback();
-      } else {
-        outcome = 'failed';
-        fallback();
-      }
+      if (!job.preempted && !this.closed) fallback();
     } finally {
-      clearTimeout(timeout);
-      try {
-        db.recordModelCall(id, 'title', Date.now() - started, outcome);
-      } catch {
-        // Metrics must never stop title scheduling.
-      }
       this.inFlight.delete(id);
       if (this.active === job) this.active = undefined;
       this.schedule(0);

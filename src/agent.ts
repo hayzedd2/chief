@@ -862,6 +862,11 @@ export class Agent {
                 'run',
                 durationMs,
                 combinedSignal.aborted ? 'aborted' : 'finished',
+                {
+                  promptTokens,
+                  cachedPromptTokens,
+                  promptEvalMs: Math.round((providerMeta.promptEvalDurationNs ?? 0) / 1_000_000),
+                },
               );
             }
             if (runOptions.onUsage || runOptions.yieldUsage) {
