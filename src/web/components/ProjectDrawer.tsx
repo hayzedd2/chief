@@ -17,6 +17,7 @@ import { inferLanguageFromPath } from '@/lib/language';
 import { cn } from '@/lib/utils';
 
 interface ProjectDrawerProps {
+  sessionId?: string | null;
   projectName: string;
   projectRoot: string;
   files: string[];
@@ -27,6 +28,7 @@ interface ProjectDrawerProps {
 }
 
 export function ProjectDrawer({
+  sessionId,
   projectName,
   projectRoot,
   files,
@@ -88,7 +90,13 @@ export function ProjectDrawer({
     }
 
     try {
-      const response = await fetch(`/file?path=${encodeURIComponent(filePath)}`);
+      const params = new URLSearchParams({ path: filePath });
+      if (sessionId) {
+        params.set('sessionId', sessionId);
+      } else if (projectRoot) {
+        params.set('projectRoot', projectRoot);
+      }
+      const response = await fetch(`/file?${params.toString()}`);
       const data = (await response.json()) as { content?: string; error?: string };
       if (seq !== requestSeq.current) return;
       if (!response.ok) {

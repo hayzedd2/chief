@@ -593,6 +593,79 @@ describe('session API', () => {
     expect(missingPath.status).toBe(400);
   });
 
+  it('scopes project files and file reads to the requested session or draft project', async () => {
+    const otherRoot = path.join(await realpath(root), 'other-project');
+    const realWorkspace = await realpath(workspace);
+    await mkdir(otherRoot, { recursive: true });
+    await writeFile(path.join(otherRoot, 'other.ts'), "console.log('other');\n");
+
+    const { baseUrl } = await startServer([]);
+    const workspaceSession = await createSession(baseUrl);
+    await fetch(`${baseUrl}/project`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: otherRoot }),
+    });
+    const otherSession = await createSession(baseUrl);
+
+    // The active draft project is other-project, but each session still reads
+    // its own locked workspace.
+    const workspaceFiles = await json<{ files: string[]; projectRoot: string }>(
+      await fetch(`${baseUrl}/files?sessionId=${workspaceSession.id}`),
+    );
+    expect(workspaceFiles.projectRoot).toBe(realWorkspace);
+    expect(workspaceFiles.files).toContain('hello.ts');
+    expect(workspaceFiles.files).not.toContain('other.ts');
+
+    const otherFiles = await json<{ files: string[]; projectRoot: string }>(
+      await fetch(`${baseUrl}/files?sessionId=${otherSession.id}`),
+    );
+    expect(otherFiles.projectRoot).toBe(otherRoot);
+    expect(otherFiles.files).toContain('other.ts');
+    expect(otherFiles.files).not.toContain('hello.ts');
+
+    const draftFiles = await json<{ files: string[]; projectRoot: string }>(
+      await fetch(`${baseUrl}/files?projectRoot=${encodeURIComponent(realWorkspace)}`),
+    );
+    expect(draftFiles.projectRoot).toBe(realWorkspace);
+    expect(draftFiles.files).toContain('hello.ts');
+    expect(draftFiles.files).not.toContain('other.ts');
+
+    const workspaceFile = await fetch(
+      `${baseUrl}/file?sessionId=${workspaceSession.id}&path=hello.ts`,
+    );
+    expect(workspaceFile.status).toBe(200);
+    expect((await json<{ content: string }>(workspaceFile)).content).toContain('hello');
+
+    const otherFile = await fetch(
+      `${baseUrl}/file?sessionId=${otherSession.id}&path=other.ts`,
+    );
+    expect(otherFile.status).toBe(200);
+    expect((await json<{ content: string }>(otherFile)).content).toContain('other');
+
+    expect((await fetch(`${baseUrl}/files?sessionId=missing-session`)).status).toBe(404);
+    expect(
+      (await fetch(`${baseUrl}/file?sessionId=missing-session&path=hello.ts`)).status,
+    ).toBe(404);
+    expect(
+      (
+        await fetch(
+          `${baseUrl}/files?projectRoot=${encodeURIComponent(path.join(root, 'missing'))}`,
+        )
+      ).status,
+    ).toBe(400);
+
+    // Creating a session from a draft can name its project explicitly, so a
+    // stale active project cannot attach the new session to another workspace.
+    const forcedResponse = await fetch(`${baseUrl}/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectRoot: realWorkspace }),
+    });
+    expect(forcedResponse.status).toBe(201);
+    expect((await json<Record<string, any>>(forcedResponse)).project_root).toBe(realWorkspace);
+  });
+
   it('adds a project from the native folder picker endpoint', async () => {
     const pickedRoot = path.join(await realpath(root), 'picked-project');
     await mkdir(pickedRoot, { recursive: true });

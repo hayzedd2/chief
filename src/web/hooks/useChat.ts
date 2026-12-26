@@ -136,6 +136,7 @@ export function useChat(): ChatController {
   const [tokens, setTokens] = useState(0);
   const [contextSize, setContextSize] = useState(16_384);
   const [files, setFiles] = useState<string[]>([]);
+  const [filesRoot, setFilesRoot] = useState('');
   const [connected, setConnected] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -151,6 +152,7 @@ export function useChat(): ChatController {
   const abortRef = useRef<AbortController | null>(null);
   const stoppedRef = useRef(false);
   const currentSessionIdRef = useRef<string | null>(initialSessionRef.current);
+  const projectRootRef = useRef('');
   const loadSeqRef = useRef(0);
   const filesSeqRef = useRef(0);
   const shellsRef = useRef<ShellInfo[]>([]);
@@ -161,6 +163,12 @@ export function useChat(): ChatController {
     debug: [],
     frame: null,
   });
+
+  const applyProjectRoot = useCallback((root: string, name?: string): void => {
+    projectRootRef.current = root;
+    setProjectRoot(root);
+    setProjectName(name || projectNameFromPath(root) || 'project');
+  }, []);
 
   const cancelStreamFrame = useCallback((queue: PendingStreamQueue): void => {
     if (queue.frame === null) return;
@@ -223,14 +231,29 @@ export function useChat(): ChatController {
   const refreshFiles = useCallback(async (): Promise<string[]> => {
     const seq = filesSeqRef.current + 1;
     filesSeqRef.current = seq;
+    const params = new URLSearchParams();
+    const sessionId = currentSessionIdRef.current;
+    if (sessionId) {
+      params.set('sessionId', sessionId);
+    } else if (projectRootRef.current) {
+      params.set('projectRoot', projectRootRef.current);
+    }
+    const query = params.toString();
     try {
-      const response = await fetch('/files');
+      const response = await fetch(query ? `/files?${query}` : '/files');
       if (!response.ok) return [];
-      const data = (await response.json()) as { files?: unknown };
+      const data = (await response.json()) as { files?: unknown; projectRoot?: unknown };
       const list = Array.isArray(data.files)
         ? data.files.filter((item): item is string => typeof item === 'string')
         : [];
-      if (seq === filesSeqRef.current) setFiles(list);
+      if (seq === filesSeqRef.current) {
+        setFiles(list);
+        setFilesRoot(
+          typeof data.projectRoot === 'string' && data.projectRoot
+            ? data.projectRoot
+            : projectRootRef.current,
+        );
+      }
       return list;
     } catch {
       return [];
@@ -354,17 +377,16 @@ export function useChat(): ChatController {
           : [];
         setEvents(loadedEvents);
         setTokens(tokensFromEvents(loadedEvents));
-        if (typeof detail.project_root === 'string' && detail.project_root.trim()) {
-          setProjectRoot(detail.project_root);
-          setProjectName(projectNameFromPath(detail.project_root));
-          void refreshFiles();
-        }
         currentSessionIdRef.current = id;
+        const detailRoot =
+          typeof detail.project_root === 'string' ? detail.project_root.trim() : '';
+        if (detailRoot) applyProjectRoot(detailRoot);
         setCurrentSessionId(id);
         if (historyMode === 'push') {
           updateHistory(sessionPath(id), false);
         }
         void refreshSessions();
+        void refreshFiles();
         return true;
       } catch (cause) {
         if (seq !== loadSeqRef.current) return false;
@@ -372,7 +394,7 @@ export function useChat(): ChatController {
         return false;
       }
     },
-    [refreshFiles, refreshSessions],
+    [applyProjectRoot, refreshFiles, refreshSessions],
   );
 
   const openSession = useCallback(
@@ -405,14 +427,15 @@ export function useChat(): ChatController {
             ? config.models
             : [config.model || DEFAULT_MODEL],
         );
-        if (!currentSessionIdRef.current) {
-          setProjectRoot(config.projectRoot || '');
-          setProjectName(config.projectName || projectNameFromPath(config.projectRoot || '') || 'project');
-        }
-        setThink(Boolean(config.think));
-        if (!currentSessionIdRef.current) {
+        const hasSession = Boolean(currentSessionIdRef.current);
+        if (!hasSession) {
+          applyProjectRoot(
+            config.projectRoot || '',
+            config.projectName || projectNameFromPath(config.projectRoot || '') || 'project',
+          );
           setTokens(typeof config.tokens === 'number' ? config.tokens : 0);
         }
+        setThink(Boolean(config.think));
         setContextSize(
           typeof config.contextSize === 'number' && config.contextSize > 0
             ? config.contextSize
@@ -420,7 +443,9 @@ export function useChat(): ChatController {
         );
         setConnected(true);
         setServerError(null);
-        await refreshFiles();
+        if (!hasSession && !currentSessionIdRef.current) {
+          await refreshFiles();
+        }
       } catch (cause) {
         if (cancelled) return;
         setConnected(false);
@@ -436,7 +461,7 @@ export function useChat(): ChatController {
     return () => {
       cancelled = true;
     };
-  }, [refreshFiles]);
+  }, [applyProjectRoot, refreshFiles]);
 
   useEffect(() => {
     let cancelled = false;
@@ -544,7 +569,9 @@ export function useChat(): ChatController {
           const createResponse = await fetch('/sessions', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({}),
+            body: JSON.stringify(
+              projectRootRef.current ? { projectRoot: projectRootRef.current } : {},
+            ),
             signal: controller.signal,
           });
           if (!createResponse.ok) {
@@ -824,8 +851,8 @@ export function useChat(): ChatController {
           setServerError(message);
           return { ok: false, error: message };
         }
-        setProjectRoot(data.projectRoot);
-        setProjectName(
+        applyProjectRoot(
+          data.projectRoot,
           typeof data.projectName === 'string' && data.projectName
             ? data.projectName
             : projectNameFromPath(data.projectRoot) || 'project',
@@ -839,7 +866,7 @@ export function useChat(): ChatController {
         return { ok: false, error: message };
       }
     },
-    [refreshFiles],
+    [applyProjectRoot, refreshFiles],
   );
 
   const pickProject = useCallback(async (): Promise<SwitchProjectResult> => {
@@ -871,8 +898,8 @@ export function useChat(): ChatController {
         setServerError(message);
         return { ok: false, error: message };
       }
-      setProjectRoot(data.projectRoot);
-      setProjectName(
+      applyProjectRoot(
+        data.projectRoot,
         typeof data.projectName === 'string' && data.projectName
           ? data.projectName
           : projectNameFromPath(data.projectRoot) || 'project',
@@ -885,7 +912,7 @@ export function useChat(): ChatController {
       setServerError(message);
       return { ok: false, error: message };
     }
-  }, [refreshFiles]);
+  }, [applyProjectRoot, refreshFiles]);
 
   const stopShell = useCallback(
     async (id: string): Promise<void> => {
@@ -930,7 +957,7 @@ export function useChat(): ChatController {
     think,
     tokens,
     contextSize,
-    files,
+    files: filesRoot === projectRoot ? files : [],
     sessions,
     currentSessionId,
     serverError,

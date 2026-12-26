@@ -285,6 +285,37 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
     db.setSetting(SAVED_PROJECT_KEY, project.root);
   };
 
+  type FileScope =
+    | { ok: true; projectRoot: string }
+    | { ok: false; status: number; error: string };
+
+  // File browsing must follow the session's locked project (or the draft
+  // project supplied by the client), never whichever session was opened last.
+  const resolveFileScope = async (url: URL): Promise<FileScope> => {
+    const sessionId = (url.searchParams.get('sessionId') ?? '').trim();
+    if (sessionId) {
+      const session = db.getSession(sessionId);
+      if (!session) {
+        return { ok: false, status: 404, error: 'Session not found.' };
+      }
+      return { ok: true, projectRoot: session.project_root || activeProjectRoot };
+    }
+    const requestedRoot = (url.searchParams.get('projectRoot') ?? '').trim();
+    if (requestedRoot) {
+      try {
+        const project = await validateProjectRoot(requestedRoot);
+        return { ok: true, projectRoot: project.root };
+      } catch (error) {
+        return {
+          ok: false,
+          status: 400,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
+    }
+    return { ok: true, projectRoot: activeProjectRoot };
+  };
+
   const server = http.createServer(async (req, res) => {
     const method = req.method ?? 'GET';
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
@@ -379,8 +410,13 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
       }
 
       if (method === 'GET' && pathname === '/files') {
-        const files = await listProjectFiles(activeProjectRoot);
-        sendJson(res, 200, { files });
+        const scope = await resolveFileScope(url);
+        if (!scope.ok) {
+          sendJson(res, scope.status, { error: scope.error });
+          return;
+        }
+        const files = await listProjectFiles(scope.projectRoot);
+        sendJson(res, 200, { files, projectRoot: scope.projectRoot });
         return;
       }
 
@@ -390,13 +426,18 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
           sendJson(res, 400, { error: 'Missing path parameter.' });
           return;
         }
-        const fileTools = createToolRegistry(activeProjectRoot);
+        const scope = await resolveFileScope(url);
+        if (!scope.ok) {
+          sendJson(res, scope.status, { error: scope.error });
+          return;
+        }
+        const fileTools = createToolRegistry(scope.projectRoot);
         const outcome = await fileTools.execute('read_file', { path: filePath });
         if (!outcome.ok) {
           sendJson(res, 404, { error: outcome.output });
           return;
         }
-        sendJson(res, 200, { path: filePath, content: outcome.output });
+        sendJson(res, 200, { path: filePath, content: outcome.output, projectRoot: scope.projectRoot });
         return;
       }
 
@@ -408,7 +449,20 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
       if (method === 'POST' && pathname === '/sessions') {
         const body = (await readJsonBody(req)) as Record<string, unknown>;
         const title = typeof body.title === 'string' ? body.title.trim() : '';
-        const session = db.createSession(title, activeProjectRoot);
+        const requestedRoot =
+          typeof body.projectRoot === 'string' ? body.projectRoot.trim() : '';
+        let sessionProjectRoot = activeProjectRoot;
+        if (requestedRoot) {
+          try {
+            sessionProjectRoot = (await validateProjectRoot(requestedRoot)).root;
+          } catch (error) {
+            sendJson(res, 400, {
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return;
+          }
+        }
+        const session = db.createSession(title, sessionProjectRoot);
         sendJson(res, 201, session);
         return;
       }
@@ -702,7 +756,11 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
             activeProjectRoot = existing.project_root;
           }
           const session = db.getSession(sessionId)!;
-          sendJson(res, 200, { ...session, events: db.listEvents(sessionId) });
+          sendJson(res, 200, {
+            ...session,
+            project_root: session.project_root || activeProjectRoot,
+            events: db.listEvents(sessionId),
+          });
           return;
         }
 

@@ -375,6 +375,7 @@ export default function App() {
                   >
                     <ProjectDrawer
                       key={chat.projectRoot}
+                      sessionId={chat.currentSessionId}
                       projectName={chat.projectName}
                       projectRoot={chat.projectRoot}
                       files={chat.files}
