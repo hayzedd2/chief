@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  countRunningShells,
   groupEvents,
   groupLabel,
   hasPendingPermission,
@@ -429,41 +428,6 @@ describe('groupLabel and toolDisplayName', () => {
     expect(toolDisplayName('web_fetch')).toBe('Web fetch');
     expect(toolDisplayName('')).toBe('Tool');
     expect(groupLabel([call('1', 'web_fetch')])).toBe('Used 1 Web fetch');
-  });
-
-  it('counts running shell commands once approved and clears them when they finish', () => {
-    expect(toolDisplayName('shell')).toBe('Shell');
-
-    const pending = groupEvents([
-      start('s1', 'shell', { command: 'npm test' }),
-      permission('s1', 'shell', 'Run shell command\n$ npm test'),
-    ]);
-    expect(countRunningShells(pending)).toBe(0);
-
-    const allowed = groupEvents([
-      start('s1', 'shell', { command: 'npm test' }),
-      permission('s1', 'shell', 'Run shell command\n$ npm test'),
-      { type: 'permission_decision', id: 's1', decision: 'allow_once' },
-    ]);
-    expect(countRunningShells(allowed)).toBe(1);
-
-    const another = groupEvents([
-      start('s2', 'shell', { command: 'ls' }),
-    ]);
-    expect(countRunningShells(another)).toBe(1);
-
-    const finished = groupEvents([
-      start('s1', 'shell', { command: 'npm test' }),
-      result('s1', true, 'ok'),
-    ]);
-    expect(countRunningShells(finished)).toBe(0);
-
-    const denied = groupEvents([
-      start('s2', 'shell', { command: 'rm -rf tmp' }),
-      permission('s2', 'shell'),
-      { type: 'permission_decision', id: 's2', decision: 'deny' },
-    ]);
-    expect(countRunningShells(denied)).toBe(0);
   });
 
   it('formats shell finished, stopped, and failed notices', () => {

@@ -31,7 +31,6 @@ import {
 
 const DEFAULT_PORT = 8787;
 const MAX_BODY_BYTES = 1_048_576;
-const TITLE_MAX_LENGTH = 40;
 const SAVED_PROJECT_KEY = 'activeProject';
 
 export type ChiefServer = http.Server & {
@@ -53,12 +52,6 @@ export interface ChiefServerOptions {
   think?: boolean;
   /** Inject a folder picker for tests; defaults to the native macOS chooser. */
   pickFolder?: () => Promise<NativeFolderPickResult>;
-}
-
-export function deriveSessionTitle(prompt: string, maxLength = TITLE_MAX_LENGTH): string {
-  const cleaned = prompt.replace(/\s+/g, ' ').trim();
-  if (cleaned.length <= maxLength) return cleaned;
-  return `${cleaned.slice(0, maxLength - 1).trimEnd()}…`;
 }
 
 const MIME_TYPES: Record<string, string> = {

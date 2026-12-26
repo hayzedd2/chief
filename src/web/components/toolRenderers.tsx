@@ -15,7 +15,7 @@ export function formatJson(value: unknown): string {
   }
 }
 
-export function compactJson(value: unknown): string {
+function compactJson(value: unknown): string {
   try {
     return JSON.stringify(value) ?? String(value);
   } catch {
@@ -171,14 +171,14 @@ function GenericResult({ call }: ToolRendererProps) {
   );
 }
 
-export interface ToolRendererProps {
+interface ToolRendererProps {
   call: ToolCall;
   shells?: readonly ShellInfo[];
   shellsLoaded?: boolean;
   onStopShell?: (id: string) => Promise<void>;
 }
 
-export interface ToolRenderer {
+interface ToolRenderer {
   /** Renders a successful result body. Failed results use the Alert path. */
   Result: (props: ToolRendererProps) => ReactNode;
   /** Whether the result should offer a "Show more" control. */
@@ -190,7 +190,7 @@ const genericLong = (call: ToolCall): boolean => {
   return output.length > 900 || output.split('\n').length > 16;
 };
 
-export const genericToolRenderer: ToolRenderer = {
+const genericToolRenderer: ToolRenderer = {
   Result: GenericResult,
   isLong: genericLong,
 };
@@ -199,7 +199,7 @@ export const genericToolRenderer: ToolRenderer = {
  * Per-tool result renderers keyed by tool name. Unknown or future tools
  * (shell, MCP, ...) fall back to the generic JSON + plain text renderer.
  */
-export const toolRenderers: Record<string, ToolRenderer> = {
+const toolRenderers: Record<string, ToolRenderer> = {
   read_file: {
     Result: ReadFileResult,
     isLong: (call) => {

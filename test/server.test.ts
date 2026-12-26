@@ -7,7 +7,7 @@ import type { ChatClient, ChatStream } from '../src/agent.js';
 import { openDatabase } from '../src/db.js';
 import { INTERRUPTED_TOOL_OUTPUT, type UiEvent } from '../src/events.js';
 import type { NativeFolderPickResult } from '../src/project.js';
-import { createChiefServer, deriveSessionTitle } from '../src/server.js';
+import { createChiefServer } from '../src/server.js';
 import {
   fallbackTitle,
   TITLE_SYSTEM,
@@ -447,15 +447,6 @@ describe('session API', () => {
       'done',
     ]);
     expect(detail.events.some((event: UiEvent) => event.type === 'assistant_delta')).toBe(false);
-  });
-
-  it('trims a long title to about 40 characters', () => {
-    const title = deriveSessionTitle(
-      '12345678901234567890123456789012345678901234567890',
-    );
-    expect(title).toBe('123456789012345678901234567890123456789…');
-    expect(title.length).toBe(40);
-    expect(deriveSessionTitle('short   title')).toBe('short title');
   });
 
   it('resumes a session after a server restart with earlier tool calls and results', async () => {

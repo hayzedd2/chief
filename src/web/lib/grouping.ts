@@ -57,25 +57,6 @@ export function hasPendingPermission(group: ToolGroupDisplayItem): boolean {
   );
 }
 
-/** Number of shell commands currently executing (approved, without a result yet). */
-export function countRunningShells(items: readonly DisplayItem[]): number {
-  let count = 0;
-  for (const item of items) {
-    if (item.type !== 'toolGroup') continue;
-    for (const call of item.calls) {
-      if (
-        call.name === 'shell' &&
-        call.status === 'running' &&
-        call.permission?.state !== 'pending' &&
-        call.permission?.state !== 'denied'
-      ) {
-        count += 1;
-      }
-    }
-  }
-  return count;
-}
-
 /**
  * Pure projection from the event stream to renderable display items.
  *

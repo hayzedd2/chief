@@ -177,18 +177,3 @@ export const MarkdownBlock = memo(function MarkdownBlock({
     </StreamingContext.Provider>
   );
 });
-
-export const Markdown = memo(function Markdown({
-  children,
-  streaming = false,
-}: {
-  children: string;
-  streaming?: boolean;
-}) {
-  noteStreamDebugRender('Markdown');
-  return (
-    <div className={MARKDOWN_SURFACE_CLASS}>
-      <MarkdownBlock source={children} streaming={streaming} />
-    </div>
-  );
-});

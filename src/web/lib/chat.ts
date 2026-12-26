@@ -29,12 +29,6 @@ export interface SessionSummary {
   updated_at: string;
 }
 
-export interface SessionDetail extends SessionSummary {
-  created_at?: string;
-  project_root?: string;
-  events: UiEvent[];
-}
-
 export interface ChatController {
   events: UiEvent[];
   active: boolean;

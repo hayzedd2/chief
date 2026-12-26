@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { ToolLoopAgent, isStepCount, type ModelMessage } from 'ai';
@@ -10,13 +9,12 @@ import type {
   QuestionEvent,
   UiEvent,
 } from './events.js';
-import { INTERRUPTED_TOOL_OUTPUT } from './events.js';
 import type { StepEntries, StoredMessage } from './db.js';
 import { PermissionManager } from './permissions.js';
 import { repairInterruptedSession, type SessionDatabase } from './sessions.js';
 import { defaultProjectRoot } from './project.js';
 import type { ShellManager } from './shells.js';
-import { logModelRequest, startDebugActivity, type DebugLog } from './debug.js';
+import { logModelRequest, type DebugLog } from './debug.js';
 import {
   attachStreamDebugMeta,
   type StreamDebugMeta,
@@ -35,12 +33,10 @@ import {
   KEEP_ALIVE,
   NUM_CTX,
   TEMPERATURE,
-  TITLE_TEMPERATURE,
   type ChatClient,
-  type ChatStream,
 } from './model.js';
 import { storedMessagesToModelMessages } from './messageStore.js';
-import { createToolRegistry, type ToolOutcome, type ToolRegistry } from './tools.js';
+import { createToolRegistry, type ToolRegistry } from './tools.js';
 
 export { buildSystemPrompt, type PromptContext } from './system.js';
 export {
@@ -316,7 +312,6 @@ export class Agent {
     const queue = new EventQueue<AgentEvent>();
     const outcomes = new Map<string, RecordedOutcome>();
     const plans = new Map<string, PlanStep[]>();
-    const toolInputs = new Map<string, unknown>();
     const errorOverrides = new Map<string, string>();
     const internalAbort = new AbortController();
     const combinedSignal = signal
@@ -388,7 +383,7 @@ export class Agent {
         onToolStart: (callId, name, args) => {
           queue.push({ type: 'tool_start', id: callId, name, args });
         },
-        onToolResult: (callId, name, outcome) => {
+        onToolResult: (callId, _name, outcome) => {
           queue.push({
             type: 'tool_result',
             id: callId,

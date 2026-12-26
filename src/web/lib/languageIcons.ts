@@ -1,11 +1,6 @@
 // Language/file icons from Material Icon Theme (https://github.com/material-extensions/vscode-material-icon-theme).
 // Copyright (c) 2025 Material Extensions. Licensed under the MIT License; see THIRD_PARTY_NOTICES.md.
 
-export interface LanguageIconData {
-  viewBox: string;
-  body: string;
-}
-
 export const LANGUAGE_ICONS = {
   typescript: {
     viewBox: "0 0 16 16",
