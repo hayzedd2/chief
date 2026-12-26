@@ -208,6 +208,8 @@ export default function App() {
           settingsActive={page === 'settings'}
           onNewChat={handleNewChat}
           onOpenSession={handleOpenSession}
+          onRenameSession={chat.renameSession}
+          onRegenerateTitle={chat.regenerateTitle}
           onDeleteSession={handleDeleteSession}
           onOpenSettings={handleOpenSettings}
         />
@@ -311,13 +313,12 @@ export default function App() {
                       titleStatus={sessionTitleStatus}
                       tokens={chat.tokens}
                       contextSize={chat.contextSize}
-                      connected={chat.connected}
-                      think={chat.think}
                       filesOpen={filesOpen}
-                      active={chat.active}
+                      activeRun={chat.active}
                       onToggleFiles={() => setFilesOpen((prev) => !prev)}
-                      onToggleThink={() => chat.setThink(!chat.think)}
-                      onNewChat={handleNewChat}
+                      onRenameSession={chat.renameSession}
+                      onRegenerateTitle={chat.regenerateTitle}
+                      onDeleteSession={handleDeleteSession}
                     />
   
                     <div className="flex min-h-0 flex-1 overflow-hidden">

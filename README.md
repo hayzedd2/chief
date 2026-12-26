@@ -89,7 +89,7 @@ npm start            # serves the API and built UI on http://127.0.0.1:8787
 3. **Review plans, questions, and tool calls.** A plan card shows completed, in-progress, and pending steps for multi-step tasks, and a question card shows multiple-choice questions from `ask_user`. Each tool call can be expanded to show its input and result. File edits show highlighted diffs, and shell calls show the `$` command, a status badge (`Exited 0`, `Failed (code N)`, `Running`, or `Stopped`), and a scrollable output tail. A past result that says `Running` updates to `No longer running` if that shell no longer exists (for example after a server restart).
 4. **Approve or deny changes.** A permission card appears for actions that need approval. "Always allow" lasts for the current session only.
 5. **Watch running shells.** While any shell is running — or a crashed shell has not been dismissed — a chip floats above the composer. The popover shows each shell's command, status dot, uptime, last 20 log lines (auto-scrolled), and a Stop button. Servers that print a `http://localhost` address get an Open button. Crashed shells stay listed as `Exited (code N)` until you dismiss them.
-6. **Manage chats.** The sidebar lists recent sessions; the session menu lets you delete a chat after confirming. Deleting a chat also stops any shells that chat started.
+6. **Manage chats.** The sidebar lists recent sessions; the session menu in the header or sidebar lets you rename a chat, regenerate its title, export it as Markdown or JSON (optionally including thinking and tool calls/outputs), or delete it after confirming. Export is disabled while a chat's run is active. Deleting a chat also stops any shells that chat started.
 7. **Open settings.** The **CN** avatar at the bottom of the sidebar opens a settings page. It is a placeholder for now.
 
 The UI checks shell status every 2 seconds only while a shell is running, and refreshes immediately when shell tools finish or change state. When the server shuts down (`SIGINT` or `SIGTERM`), it stops all running shells.
@@ -224,6 +224,7 @@ src/
   permissions.ts  allow once / always / deny handling
   project.ts      folder validation and file listing
   server.ts       HTTP/SSE API and static UI server
+  sessionExport.ts Markdown/JSON session export formatting
   sessions.ts     session event and message bookkeeping
   titleQuality.ts title prompts, validation, structured output, and fallbacks
   titleQueue.ts   background session title scheduling and retries

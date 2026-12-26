@@ -1,3 +1,4 @@
+import { ChartNoAxesColumn } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
@@ -70,12 +71,12 @@ export function ModelCallsDrawer({ sessionId }: { sessionId?: string | null }) {
         <Button
           type="button"
           variant="ghost"
-          size="sm"
+          size="icon-sm"
           title="Inspect recent model calls"
           aria-label="Model debug"
-          className="text-[#8c8c8c] hover:bg-[#222222] hover:text-[#e4e4e4]"
+          className="rounded-none text-[#8c8c8c] hover:bg-[#222222] hover:text-[#e4e4e4]"
         >
-          Model debug
+          <ChartNoAxesColumn className="size-4" aria-hidden="true" />
         </Button>
       </SheetTrigger>
       <SheetContent className="overflow-y-auto sm:max-w-lg">

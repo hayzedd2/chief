@@ -1,10 +1,9 @@
 import {
   ArrowUp,
+  Brain,
   ChevronDown,
   FolderOpen,
   Plus,
-  RotateCcw,
-  Sparkles,
   Square,
   X,
 } from 'lucide-react';
@@ -415,7 +414,7 @@ export function Composer({
               onSelect={() => onThinkChange(!think)}
               className="gap-2 px-2 py-1.5 text-xs text-[#c7c7c7]"
             >
-              <Sparkles className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <Brain className="size-3.5 text-muted-foreground" aria-hidden="true" />
               <span className="flex-1">Thinking mode</span>
               <span
                 className={cn(
@@ -433,7 +432,7 @@ export function Composer({
               }}
               className="gap-2 px-2 py-1.5 text-xs text-[#c7c7c7]"
             >
-              <RotateCcw className="size-3.5 text-muted-foreground" aria-hidden="true" />
+              <Plus className="size-3.5 text-muted-foreground" aria-hidden="true" />
               New chat
             </DropdownMenuItem>
           </DropdownMenuContent>

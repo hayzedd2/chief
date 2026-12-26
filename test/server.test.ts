@@ -260,7 +260,7 @@ async function createSession(baseUrl: string): Promise<{
   id: string;
   title: string;
   title_status: 'pending' | 'done';
-  title_source: 'placeholder' | 'generated' | 'fallback';
+  title_source: 'placeholder' | 'generated' | 'fallback' | 'user';
   created_at: string;
   updated_at: string;
 }> {
@@ -270,7 +270,7 @@ async function createSession(baseUrl: string): Promise<{
     id: string;
     title: string;
     title_status: 'pending' | 'done';
-    title_source: 'placeholder' | 'generated' | 'fallback';
+    title_source: 'placeholder' | 'generated' | 'fallback' | 'user';
     created_at: string;
     updated_at: string;
   };
@@ -1421,6 +1421,373 @@ describe('session API', () => {
       title_source: 'generated',
     });
     expect(calls).toBe(1);
+  });
+
+  it('renames sessions, validates titles, and preserves list order', async () => {
+    const { baseUrl, close } = await startServer([]);
+    try {
+      const first = await createSession(baseUrl);
+      await sleep(5);
+      const second = await createSession(baseUrl);
+      const before = await json<Array<Record<string, any>>>(
+        await fetch(`${baseUrl}/sessions`),
+      );
+      expect(before.map((session) => session.id)).toEqual([second.id, first.id]);
+
+      const renamed = await fetch(`${baseUrl}/sessions/${first.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: '  Fix   login   bug  ' }),
+      });
+      expect(renamed.status).toBe(200);
+      expect(await json<Record<string, any>>(renamed)).toMatchObject({
+        id: first.id,
+        title: 'Fix login bug',
+        title_status: 'done',
+        title_source: 'user',
+        created_at: first.created_at,
+        updated_at: first.updated_at,
+      });
+
+      const list = await json<Array<Record<string, any>>>(
+        await fetch(`${baseUrl}/sessions`),
+      );
+      expect(list.map((session) => session.id)).toEqual([second.id, first.id]);
+      expect(list[1]).toMatchObject({
+        id: first.id,
+        title: 'Fix login bug',
+        title_status: 'done',
+        updated_at: first.updated_at,
+      });
+      const detail = await json<Record<string, any>>(
+        await fetch(`${baseUrl}/sessions/${first.id}`),
+      );
+      expect(detail).toMatchObject({
+        title: 'Fix login bug',
+        title_status: 'done',
+        title_source: 'user',
+        updated_at: first.updated_at,
+      });
+
+      for (const body of [
+        { title: '   ' },
+        { title: 123 },
+        {},
+        { title: 'a'.repeat(101) },
+      ]) {
+        const invalid = await fetch(`${baseUrl}/sessions/${first.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        expect(invalid.status).toBe(400);
+      }
+      expect(
+        (
+          await fetch(`${baseUrl}/sessions/missing`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: 'Valid title' }),
+          })
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await fetch(`${baseUrl}/sessions/%E0%A4%A`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: 'Valid title' }),
+          })
+        ).status,
+      ).toBe(400);
+      const unchanged = await json<Record<string, any>>(
+        await fetch(`${baseUrl}/sessions/${first.id}`),
+      );
+      expect(unchanged.title).toBe('Fix login bug');
+    } finally {
+      await close();
+    }
+  });
+
+  it('regenerates a session title on demand and validates the request', async () => {
+    let calls = 0;
+    const titleChat: TitleChat = async () => {
+      calls += 1;
+      return titleResponse(
+        calls === 1 ? 'Original generated title' : 'Regenerated title',
+      );
+    };
+    const { baseUrl, close } = await startServer(
+      [{ content: 'First answer.' }],
+      {},
+      { titleChat },
+    );
+    try {
+      const session = await createSession(baseUrl);
+      await postChat(baseUrl, session.id, 'Fix the title regeneration endpoint');
+      await waitFor(async () => {
+        const detail = await json<Record<string, any>>(
+          await fetch(`${baseUrl}/sessions/${session.id}`),
+        );
+        return detail.title_status === 'done';
+      }, 4_000);
+      const before = await json<Record<string, any>>(
+        await fetch(`${baseUrl}/sessions/${session.id}`),
+      );
+      expect(before).toMatchObject({
+        title: 'Original generated title',
+        title_status: 'done',
+        title_source: 'generated',
+      });
+
+      const regenerate = await fetch(
+        `${baseUrl}/sessions/${session.id}/regenerate-title`,
+        { method: 'POST' },
+      );
+      expect(regenerate.status).toBe(200);
+      expect(await json<Record<string, any>>(regenerate)).toMatchObject({
+        id: session.id,
+        title: 'New chat',
+        title_status: 'pending',
+        title_source: 'placeholder',
+        updated_at: before.updated_at,
+      });
+
+      await waitFor(async () => {
+        const detail = await json<Record<string, any>>(
+          await fetch(`${baseUrl}/sessions/${session.id}`),
+        );
+        return detail.title_status === 'done';
+      }, 4_000);
+      const after = await json<Record<string, any>>(
+        await fetch(`${baseUrl}/sessions/${session.id}`),
+      );
+      expect(after).toMatchObject({
+        title: 'Regenerated title',
+        title_status: 'done',
+        title_source: 'generated',
+        updated_at: before.updated_at,
+      });
+      expect(calls).toBe(2);
+
+      const empty = await createSession(baseUrl);
+      expect(
+        (
+          await fetch(`${baseUrl}/sessions/${empty.id}/regenerate-title`, {
+            method: 'POST',
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await fetch(`${baseUrl}/sessions/missing/regenerate-title`, {
+            method: 'POST',
+          })
+        ).status,
+      ).toBe(404);
+      expect(
+        (
+          await fetch(`${baseUrl}/sessions/%E0%A4%A/regenerate-title`, {
+            method: 'POST',
+          })
+        ).status,
+      ).toBe(400);
+    } finally {
+      await close();
+    }
+  });
+
+  it('keeps a manual rename from being overwritten by pending title generation', async () => {
+    let calls = 0;
+    let signal: AbortSignal | undefined;
+    const titleChat: TitleChat = (_request, requestSignal) => {
+      calls += 1;
+      signal = requestSignal;
+      return new Promise<ChatResponse>((_resolve, reject) => {
+        requestSignal.addEventListener('abort', () => reject(new Error('aborted')), {
+          once: true,
+        });
+      });
+    };
+    const { baseUrl, close } = await startServer(
+      [{ content: 'Done.' }],
+      {},
+      { titleChat },
+    );
+    try {
+      const session = await createSession(baseUrl);
+      await postChat(baseUrl, session.id, 'Please fix the streaming title race');
+      await waitFor(() => calls === 1);
+
+      const response = await fetch(`${baseUrl}/sessions/${session.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Manual title' }),
+      });
+      expect(response.status).toBe(200);
+      expect(await json<Record<string, any>>(response)).toMatchObject({
+        title: 'Manual title',
+        title_status: 'done',
+        title_source: 'user',
+      });
+      await waitFor(() => signal?.aborted === true);
+      await waitFor(async () => {
+        const callsList = await json<Array<Record<string, any>>>(
+          await fetch(`${baseUrl}/sessions/${session.id}/model-calls`),
+        );
+        return callsList.some(
+          (call) => call.kind === 'title' && call.outcome === 'preempted',
+        );
+      }, 2_000);
+      await sleep(30);
+      expect(calls).toBe(1);
+      const detail = await json<Record<string, any>>(
+        await fetch(`${baseUrl}/sessions/${session.id}`),
+      );
+      expect(detail).toMatchObject({
+        title: 'Manual title',
+        title_status: 'done',
+        title_source: 'user',
+      });
+    } finally {
+      await close();
+    }
+  });
+
+  it('exports sessions as Markdown or JSON with optional thinking and tool details', async () => {
+    const titleChat: TitleChat = async () => titleResponse('Read greeting file');
+    const { baseUrl, close } = await startServer(
+      [
+        {
+          tool_calls: [{ name: 'read_file', arguments: { path: 'hello.ts' } }],
+        },
+        { content: 'The file logs hello.' },
+      ],
+      {},
+      { titleChat },
+    );
+    try {
+      const session = await createSession(baseUrl);
+      await postChat(baseUrl, session.id, 'What does hello.ts do?');
+      const renamed = await fetch(`${baseUrl}/sessions/${session.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: 'Explain hello script' }),
+      });
+      const before = await json<Record<string, any>>(renamed);
+
+      const cleanResponse = await fetch(`${baseUrl}/sessions/${session.id}/export`);
+      expect(cleanResponse.status).toBe(200);
+      expect(cleanResponse.headers.get('content-type')).toBe(
+        'text/markdown; charset=utf-8',
+      );
+      expect(cleanResponse.headers.get('content-disposition')).toBe(
+        'attachment; filename="explain-hello-script.md"',
+      );
+      expect(cleanResponse.headers.get('cache-control')).toBe('no-store');
+      const clean = await cleanResponse.text();
+      expect(clean).toContain('# Explain hello script');
+      expect(clean).toContain('## User\n\nWhat does hello.ts do?');
+      expect(clean).toContain('## Assistant\n\nThe file logs hello.');
+      expect(clean).not.toContain('### Tool: `read_file`');
+      expect(clean).not.toContain("console.log('hello')");
+
+      const fullMarkdown = await (
+        await fetch(
+          `${baseUrl}/sessions/${session.id}/export?format=md&include_thinking=1&include_tools=1`,
+        )
+      ).text();
+      expect(fullMarkdown).toContain('### Tool: `read_file`');
+      expect(fullMarkdown).toContain('"path": "hello.ts"');
+      expect(fullMarkdown).toContain('**Result** (ok)');
+      expect(fullMarkdown).toContain("console.log('hello')");
+
+      const jsonResponse = await fetch(
+        `${baseUrl}/sessions/${session.id}/export?format=json&include=tools`,
+      );
+      expect(jsonResponse.status).toBe(200);
+      expect(jsonResponse.headers.get('content-type')).toBe(
+        'application/json; charset=utf-8',
+      );
+      expect(jsonResponse.headers.get('content-disposition')).toBe(
+        'attachment; filename="explain-hello-script.json"',
+      );
+      const exportedJson = JSON.parse(await jsonResponse.text());
+      expect(exportedJson).toMatchObject({
+        schema: 'chief.session.export',
+        version: 1,
+        session: {
+          id: session.id,
+          title: 'Explain hello script',
+        },
+        options: { include_thinking: false, include_tools: true },
+      });
+      expect(exportedJson.messages.map((entry: { role: string }) => entry.role)).toEqual([
+        'user',
+        'tool',
+        'assistant',
+      ]);
+      expect(exportedJson.messages[1]).toMatchObject({
+        role: 'tool',
+        name: 'read_file',
+        arguments: { path: 'hello.ts' },
+        ok: true,
+      });
+      expect(exportedJson.messages[1].output).toContain("console.log('hello')");
+
+      const after = await json<Record<string, any>>(
+        await fetch(`${baseUrl}/sessions/${session.id}`),
+      );
+      expect(after.updated_at).toBe(before.updated_at);
+      expect(after.title).toBe('Explain hello script');
+
+      expect(
+        (await fetch(`${baseUrl}/sessions/${session.id}/export?format=pdf`)).status,
+      ).toBe(400);
+      expect(
+        (await fetch(`${baseUrl}/sessions/missing/export`)).status,
+      ).toBe(404);
+      expect(
+        (await fetch(`${baseUrl}/sessions/%E0%A4%A/export`)).status,
+      ).toBe(400);
+    } finally {
+      await close();
+    }
+  });
+
+  it('rejects exporting a session while its run is active', async () => {
+    const gate = deferred<void>();
+    let started = 0;
+    const titleChat: TitleChat = async () => titleResponse('Working on task');
+    const { baseUrl, close } = await startServer(
+      [{ content: 'Finished.' }],
+      {
+        waitBeforeFirstResponse: gate.promise,
+        onChat: () => {
+          started += 1;
+        },
+      },
+      { titleChat },
+    );
+    try {
+      const session = await createSession(baseUrl);
+      const pending = postChat(baseUrl, session.id, 'Do the task');
+      await waitFor(() => started === 1);
+
+      const during = await fetch(`${baseUrl}/sessions/${session.id}/export`);
+      expect(during.status).toBe(409);
+      expect(await json(during)).toEqual({
+        error: 'Cannot export a chat while a run is active.',
+      });
+
+      gate.resolve();
+      await pending;
+      const after = await fetch(`${baseUrl}/sessions/${session.id}/export`);
+      expect(after.status).toBe(200);
+      expect(await after.text()).toContain('## Assistant\n\nFinished.');
+    } finally {
+      await close();
+    }
   });
 
   it('validates requests and rejects unknown sessions', async () => {

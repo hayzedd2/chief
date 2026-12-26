@@ -18,6 +18,10 @@ import {
   type NativeFolderPickResult,
   type ProjectInfo,
 } from './project.js';
+import {
+  buildSessionExport,
+  parseSessionExportQuery,
+} from './sessionExport.js';
 import { repairAllSessions, repairInterruptedSession } from './sessions.js';
 import { ShellManager } from './shells.js';
 import { createToolRegistry } from './tools.js';
@@ -32,6 +36,7 @@ import {
 
 const DEFAULT_PORT = 8787;
 const MAX_BODY_BYTES = 1_048_576;
+const MAX_SESSION_TITLE_LENGTH = 100;
 const SAVED_PROJECT_KEY = 'activeProject';
 
 export type ChiefServer = http.Server & {
@@ -71,6 +76,10 @@ const MIME_TYPES: Record<string, string> = {
 
 function isPermissionDecision(value: unknown): value is PermissionDecision {
   return value === 'allow_once' || value === 'allow_always' || value === 'deny';
+}
+
+function normalizeSessionTitle(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim();
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
@@ -734,6 +743,73 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
         return;
       }
 
+      const sessionExportMatch = pathname.match(/^\/sessions\/([^/]+)\/export$/);
+      if (method === 'GET' && sessionExportMatch) {
+        const sessionId = decodeSegment(sessionExportMatch[1]!);
+        if (!sessionId) {
+          sendJson(res, 400, { error: 'Invalid session id.' });
+          return;
+        }
+        const parsed = parseSessionExportQuery(url.searchParams);
+        if (!parsed.ok) {
+          sendJson(res, 400, { error: parsed.error });
+          return;
+        }
+        if (!db.getSession(sessionId)) {
+          sendJson(res, 404, { error: 'Session not found.' });
+          return;
+        }
+        if (activeRun?.sessionId === sessionId) {
+          sendJson(res, 409, { error: 'Cannot export a chat while a run is active.' });
+          return;
+        }
+        const exported = buildSessionExport(db, sessionId, parsed.options);
+        if (!exported) {
+          sendJson(res, 404, { error: 'Session not found.' });
+          return;
+        }
+        debug?.('session.export', {
+          sessionId,
+          format: parsed.options.format,
+          includeThinking: parsed.options.includeThinking,
+          includeTools: parsed.options.includeTools,
+        });
+        res.writeHead(200, {
+          'Content-Type': exported.contentType,
+          'Content-Length': Buffer.byteLength(exported.content),
+          'Content-Disposition': `attachment; filename="${exported.filename}"`,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end(exported.content);
+        return;
+      }
+
+      const regenerateTitleMatch = pathname.match(
+        /^\/sessions\/([^/]+)\/regenerate-title$/,
+      );
+      if (method === 'POST' && regenerateTitleMatch) {
+        const sessionId = decodeSegment(regenerateTitleMatch[1]!);
+        if (!sessionId) {
+          sendJson(res, 400, { error: 'Invalid session id.' });
+          return;
+        }
+        if (!db.getSession(sessionId)) {
+          sendJson(res, 404, { error: 'Session not found.' });
+          return;
+        }
+        const queued = db.queueTitleRegeneration(sessionId);
+        if (!queued) {
+          sendJson(res, 400, {
+            error: 'Cannot regenerate a title before the first message.',
+          });
+          return;
+        }
+        titleQueue.regenerate(sessionId);
+        sendJson(res, 200, queued);
+        return;
+      }
+
       const callsMatch = pathname.match(/^\/sessions\/([^/]+)\/model-calls$/);
       if (method === 'GET' && callsMatch) {
         const id = decodeSegment(callsMatch[1]!);
@@ -777,6 +853,34 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
             project_root: session.project_root || activeProjectRoot,
             events: db.listEvents(sessionId),
           });
+          return;
+        }
+
+        if (method === 'PATCH') {
+          if (!db.getSession(sessionId)) {
+            sendJson(res, 404, { error: 'Session not found.' });
+            return;
+          }
+          const body = (await readJsonBody(req)) as Record<string, unknown>;
+          const title =
+            typeof body.title === 'string' ? normalizeSessionTitle(body.title) : '';
+          if (!title) {
+            sendJson(res, 400, { error: 'Title must be a non-empty string.' });
+            return;
+          }
+          if (title.length > MAX_SESSION_TITLE_LENGTH) {
+            sendJson(res, 400, {
+              error: `Title must be at most ${MAX_SESSION_TITLE_LENGTH} characters.`,
+            });
+            return;
+          }
+          titleQueue.cancel(sessionId);
+          const renamed = db.renameSession(sessionId, title);
+          if (!renamed) {
+            sendJson(res, 404, { error: 'Session not found.' });
+            return;
+          }
+          sendJson(res, 200, renamed);
           return;
         }
 

@@ -11,6 +11,7 @@ import { parseSessionPath, isSettingsPath, sessionPath } from '../lib/sessionRou
 import {
   hasPendingTitles,
   nextTitlePollDelay,
+  normalizeSessionTitle,
   parseSessionList,
 } from '../lib/sessionTitles';
 import type { PermissionDecider, ShellInfo, ShellNotice, UiEvent } from '../lib/types';
@@ -158,6 +159,7 @@ export function useChat(): ChatController {
   const shellsRef = useRef<ShellInfo[]>([]);
   const shellsSeqRef = useRef(0);
   const seenEndedShellsRef = useRef<Set<string>>(new Set());
+  const sessionsSeqRef = useRef(0);
   const streamQueueRef = useRef<PendingStreamQueue>({
     chunks: [],
     debug: [],
@@ -312,14 +314,33 @@ export function useChat(): ChatController {
   }, []);
 
   const refreshSessions = useCallback(async (): Promise<void> => {
+    const seq = sessionsSeqRef.current + 1;
+    sessionsSeqRef.current = seq;
     try {
       const response = await fetch('/sessions');
       if (!response.ok) return;
       const data = (await response.json()) as unknown;
+      if (seq !== sessionsSeqRef.current) return;
       setSessions(parseSessionList(data));
     } catch {
       // Keep the existing list when the backend is unreachable.
     }
+  }, []);
+
+  const applySessionSummary = useCallback((summary: SessionSummary): void => {
+    sessionsSeqRef.current += 1;
+    setSessions((previous) => {
+      const index = previous.findIndex((session) => session.id === summary.id);
+      if (index === -1) return [...previous, summary];
+      const next = previous.slice();
+      const existing = next[index]!;
+      next[index] = {
+        ...existing,
+        ...summary,
+        updated_at: summary.updated_at || existing.updated_at,
+      };
+      return next;
+    });
   }, []);
 
   const resetToDraft = useCallback((historyMode: 'push' | 'replace' | 'none'): void => {
@@ -800,6 +821,85 @@ export function useChat(): ChatController {
     abortRef.current?.abort();
   }, []);
 
+  const renameSession = useCallback(
+    async (id: string, rawTitle: string): Promise<boolean> => {
+      const title = normalizeSessionTitle(rawTitle);
+      if (!title) return false;
+      try {
+        const response = await fetch(`/sessions/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title }),
+        });
+        if (!response.ok) {
+          throw new Error(await readErrorMessage(response, 'Could not rename chat'));
+        }
+        const updated = (await response.json()) as unknown;
+        if (
+          !isRecord(updated) ||
+          typeof updated.title !== 'string' ||
+          !updated.title.trim()
+        ) {
+          throw new Error('Server returned an invalid session.');
+        }
+        applySessionSummary({
+          id,
+          title: updated.title.trim(),
+          title_status: 'done',
+          updated_at:
+            typeof updated.updated_at === 'string' ? updated.updated_at : '',
+        });
+        setServerError(null);
+        return true;
+      } catch (cause) {
+        setServerError(
+          cause instanceof Error ? cause.message : 'Could not rename chat.',
+        );
+        return false;
+      }
+    },
+    [applySessionSummary],
+  );
+
+  const regenerateTitle = useCallback(
+    async (id: string): Promise<boolean> => {
+      try {
+        const response = await fetch(
+          `/sessions/${encodeURIComponent(id)}/regenerate-title`,
+          { method: 'POST' },
+        );
+        if (!response.ok) {
+          throw new Error(
+            await readErrorMessage(response, 'Could not regenerate title'),
+          );
+        }
+        const queued = (await response.json()) as unknown;
+        if (
+          !isRecord(queued) ||
+          typeof queued.title !== 'string' ||
+          queued.title_status !== 'pending'
+        ) {
+          throw new Error('Server returned an invalid session.');
+        }
+        applySessionSummary({
+          id,
+          title: queued.title,
+          title_status: 'pending',
+          updated_at:
+            typeof queued.updated_at === 'string' ? queued.updated_at : '',
+        });
+        setServerError(null);
+        return true;
+      } catch (cause) {
+        setServerError(
+          cause instanceof Error ? cause.message : 'Could not regenerate title.',
+        );
+        return false;
+      }
+    },
+    [applySessionSummary],
+  );
+
   const deleteSession = useCallback(
     async (id: string): Promise<boolean> => {
       if (activeRef.current) return false;
@@ -977,6 +1077,8 @@ export function useChat(): ChatController {
     stop,
     newChat,
     openSession,
+    renameSession,
+    regenerateTitle,
     deleteSession,
     decide,
   };

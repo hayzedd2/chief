@@ -14,7 +14,7 @@ export interface SessionRecord {
   updated_at: string;
   project_root: string;
   title_status: 'pending' | 'done';
-  title_source: 'placeholder' | 'generated' | 'fallback';
+  title_source: 'placeholder' | 'generated' | 'fallback' | 'user';
 }
 
 export interface SessionSummary {
@@ -297,11 +297,33 @@ export class ChiefDatabase {
       .all() as SessionSummary[];
   }
 
-  updateSessionTitle(id: string, title: string): boolean {
+  renameSession(id: string, title: string): SessionRecord | undefined {
     const result = this.connection
-      .prepare('UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?')
-      .run(title, this.now(), id);
-    return result.changes > 0;
+      .prepare(
+        `UPDATE sessions
+         SET title = ?, title_status = 'done', title_source = 'user'
+         WHERE id = ?`,
+      )
+      .run(title, id);
+    return result.changes > 0 ? this.getSession(id) : undefined;
+  }
+
+  queueTitleRegeneration(id: string): SessionRecord | undefined {
+    const hasMessage = this.connection
+      .prepare(
+        `SELECT 1 FROM messages WHERE session_id = ? AND role = 'user' LIMIT 1`,
+      )
+      .get(id);
+    if (!hasMessage) return undefined;
+    const result = this.connection
+      .prepare(
+        `UPDATE sessions
+         SET title = 'New chat', title_status = 'pending',
+             title_source = 'placeholder', title_attempts = 0
+         WHERE id = ?`,
+      )
+      .run(id);
+    return result.changes > 0 ? this.getSession(id) : undefined;
   }
 
   finishTitle(id: string, title: string, source: 'generated' | 'fallback'): boolean {

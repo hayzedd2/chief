@@ -3,6 +3,7 @@ import {
   cleanTitle,
   buildTitleInput,
   extractTitle,
+  isSmallTalkMessage,
   qualityFallback,
   qualityRequest,
   validateTitle,
@@ -37,6 +38,33 @@ describe('title quality', () => {
     expect(cleanTitle('\n\n  ### "Fix parser crash"  ')).toBe('Fix parser crash');
     expect(cleanTitle('  - Fix   parser   crash\nsecond line')).toBe('Fix parser crash');
     expect(cleanTitle('<think>plan</think>')).toBe('');
+  });
+
+  it('detects pure greetings and small talk without catching task messages', () => {
+    for (const message of [
+      'hi',
+      'Hi!!',
+      'hiii',
+      'hello there',
+      'Hey chief!',
+      'good morning',
+      'thanks!',
+      'thank you so much',
+      'how are you doing?',
+    ]) {
+      expect(isSmallTalkMessage(message), message).toBe(true);
+    }
+    for (const message of [
+      'hi, fix the login bug',
+      'hello can you update the parser?',
+      'help',
+      'fix this',
+      'continue',
+      'test',
+      'thanks for fixing the build, now update the tests',
+    ]) {
+      expect(isSmallTalkMessage(message), message).toBe(false);
+    }
   });
 
   it('rejects low quality outputs with reasons and accepts concise titles', () => {

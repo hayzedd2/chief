@@ -414,17 +414,73 @@ describe('ChiefDatabase sessions, events, and messages', () => {
     }
   });
 
-  it('updates titles and deletes sessions', () => {
+  it('renames sessions as user titles and deletes sessions', () => {
     const db = new ChiefDatabase(':memory:', { now: timestampClock() });
     try {
       const session = db.createSession();
-      expect(db.updateSessionTitle(session.id, 'Fix the tests')).toBe(true);
+      expect(db.pendingTitles()).toEqual([session.id]);
+      const renamed = db.renameSession(session.id, 'Fix the tests');
+      expect(renamed).toMatchObject({
+        id: session.id,
+        title: 'Fix the tests',
+        title_status: 'done',
+        title_source: 'user',
+        created_at: session.created_at,
+        updated_at: session.updated_at,
+      });
+      expect(db.getSession(session.id)).toEqual(renamed);
+      expect(db.pendingTitles()).toEqual([]);
+      expect(db.finishTitle(session.id, 'Late generated title', 'generated')).toBe(false);
       expect(db.getSession(session.id)?.title).toBe('Fix the tests');
-      expect(db.updateSessionTitle('missing', 'Nope')).toBe(false);
+      expect(db.renameSession('missing', 'Nope')).toBeUndefined();
 
       expect(db.deleteSession(session.id)).toBe(true);
       expect(db.deleteSession(session.id)).toBe(false);
       expect(db.getSession(session.id)).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('queues title regeneration only for sessions with a user message', () => {
+    const db = new ChiefDatabase(':memory:', { now: timestampClock() });
+    try {
+      const empty = db.createSession('Saved manual title');
+      expect(db.queueTitleRegeneration(empty.id)).toBeUndefined();
+      expect(db.getSession(empty.id)).toMatchObject({
+        title: 'Saved manual title',
+        title_status: 'done',
+        title_source: 'fallback',
+      });
+
+      const session = db.createSession();
+      db.appendStep(session.id, {
+        messages: [
+          { role: 'user', content: 'Regenerate this title' },
+          { role: 'assistant', content: 'Done.' },
+        ],
+      });
+      expect(db.finishTitle(session.id, 'Old generated title', 'generated')).toBe(true);
+      const before = db.getSession(session.id)!;
+      db.recordTitleAttempt(session.id);
+      db.recordTitleAttempt(session.id);
+
+      expect(db.queueTitleRegeneration(session.id)).toMatchObject({
+        id: session.id,
+        title: 'New chat',
+        title_status: 'pending',
+        title_source: 'placeholder',
+        created_at: before.created_at,
+        updated_at: before.updated_at,
+      });
+      expect(db.titleInput(session.id)?.attempts).toBe(0);
+      expect(db.pendingTitles()).toContain(session.id);
+      expect(db.finishTitle(session.id, 'Fresh generated title', 'generated')).toBe(true);
+      expect(db.getSession(session.id)).toMatchObject({
+        title: 'Fresh generated title',
+        title_status: 'done',
+        title_source: 'generated',
+      });
     } finally {
       db.close();
     }

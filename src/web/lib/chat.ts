@@ -59,6 +59,8 @@ export interface ChatController {
   stop(): Promise<void>;
   newChat(): void;
   openSession(id: string): Promise<void>;
+  renameSession(id: string, title: string): Promise<boolean>;
+  regenerateTitle(id: string): Promise<boolean>;
   deleteSession(id: string): Promise<boolean>;
   decide: PermissionDecider;
 }

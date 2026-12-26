@@ -3,6 +3,7 @@ import type { TitleChat } from './titles.js';
 import {
   buildTitleInput,
   extractTitle,
+  isSmallTalkMessage,
   qualityFallback,
   qualityRequest,
   validateTitle,
@@ -100,6 +101,16 @@ export class TitleQueue {
     }
   }
 
+  /** Re-queue a session after its title was reset to pending for regeneration. */
+  regenerate(id: string): void {
+    if (this.closed) return;
+    if (this.active?.id === id) {
+      this.active.preempted = true;
+      this.active.controller.abort();
+    }
+    this.schedule(0);
+  }
+
   close(): void {
     this.closed = true;
     this.clearTimer();
@@ -159,7 +170,11 @@ export class TitleQueue {
     const fallback = (): boolean =>
       db.finishTitle(id, qualityFallback(input.first), 'fallback');
 
-    if (this.mode === 'first-message' || input.attempts >= this.maxAttempts) {
+    if (
+      this.mode === 'first-message' ||
+      input.attempts >= this.maxAttempts ||
+      isSmallTalkMessage(input.first)
+    ) {
       fallback();
       this.schedule(0);
       return;

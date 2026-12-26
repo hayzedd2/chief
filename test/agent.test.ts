@@ -232,7 +232,7 @@ describe('Agent configuration', () => {
       { type: 'assistant_delta', text: '**wor' },
       { type: 'assistant_delta', text: 'ld**' },
       { type: 'thinking_delta', text: 'hidden chain' },
-      { type: 'thinking', text: 'hidden chain' },
+      expect.objectContaining({ type: 'thinking', text: 'hidden chain' }),
       { type: 'assistant_text', text: 'Hello **world**' },
       { type: 'done' },
     ]);

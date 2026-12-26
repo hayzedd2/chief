@@ -140,6 +140,77 @@ describe('TitleQueue', () => {
     queue.close();
   });
 
+  it('regenerates a completed title without another resume call', async () => {
+    const db = createDb();
+    const session = pendingSession(db, 'Fix title regeneration scheduling', 'Done.');
+    let calls = 0;
+    const chat: TitleChat = async () => {
+      calls += 1;
+      return titleResponse(
+        calls === 1 ? 'First generated title' : 'Second generated title',
+      );
+    };
+    const queue = new TitleQueue({
+      db,
+      chat,
+      model: () => 'm',
+      graceMs: 10,
+    });
+
+    queue.resume();
+    await waitFor(() => db.getSession(session.id)?.title_status === 'done');
+    expect(db.getSession(session.id)?.title).toBe('First generated title');
+
+    const reset = db.queueTitleRegeneration(session.id);
+    expect(reset).toMatchObject({
+      title: 'New chat',
+      title_status: 'pending',
+      title_source: 'placeholder',
+    });
+    queue.regenerate(session.id);
+    await waitFor(() => calls === 2);
+    await waitFor(() => db.getSession(session.id)?.title_status === 'done');
+    expect(db.getSession(session.id)).toMatchObject({
+      title: 'Second generated title',
+      title_status: 'done',
+      title_source: 'generated',
+    });
+    expect(titleAttempts(db, session.id)).toBe(1);
+    expect(modelCalls(db).map((call) => call.outcome)).toEqual([
+      'generated',
+      'generated',
+    ]);
+    queue.close();
+  });
+
+  it('uses the first-message fallback for greetings without calling the model', async () => {
+    const db = createDb();
+    const session = pendingSession(db, 'hi', 'Hello! How can I help you today?');
+    let calls = 0;
+    const chat: TitleChat = async () => {
+      calls += 1;
+      return titleResponse('Fix critical bug');
+    };
+    const queue = new TitleQueue({
+      db,
+      chat,
+      model: () => 'm',
+      graceMs: 10,
+    });
+
+    queue.resume();
+    await waitFor(() => db.getSession(session.id)?.title_status === 'done');
+    expect(calls).toBe(0);
+    expect(modelCalls(db)).toEqual([]);
+    expect(titleAttempts(db, session.id)).toBe(0);
+    expect(db.getSession(session.id)).toMatchObject({
+      title: fallbackTitle('hi'),
+      title_status: 'done',
+      title_source: 'fallback',
+    });
+    queue.close();
+  });
+
   it('does not schedule while paused and restarts the grace period after resume', async () => {
     const db = createDb();
     const session = pendingSession(db);

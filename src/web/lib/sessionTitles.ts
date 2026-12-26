@@ -2,6 +2,7 @@ import type { SessionSummary, TitleStatus } from './chat';
 
 export const TITLE_POLL_INTERVAL_MS = 2000;
 export const TITLE_POLL_MAX_MS = 60_000;
+export const MAX_SESSION_TITLE_LENGTH = 100;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -29,6 +30,10 @@ export function hasPendingTitles(
   sessions: readonly Pick<SessionSummary, 'title_status'>[],
 ): boolean {
   return sessions.some((session) => session.title_status === 'pending');
+}
+
+export function normalizeSessionTitle(title: string): string {
+  return title.replace(/\s+/g, ' ').trim();
 }
 
 /** Pending sessions show the placeholder while the model title is generated. */

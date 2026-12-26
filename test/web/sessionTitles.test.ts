@@ -4,6 +4,7 @@ import {
   TITLE_POLL_MAX_MS,
   hasPendingTitles,
   nextTitlePollDelay,
+  normalizeSessionTitle,
   parseSessionList,
   sessionTitleText,
 } from '../../src/web/lib/sessionTitles';
@@ -28,6 +29,11 @@ describe('session titles UI', () => {
     expect(hasPendingTitles([])).toBe(false);
     expect(hasPendingTitles([{ title_status: 'done' }])).toBe(false);
     expect(hasPendingTitles([{ title_status: 'done' }, { title_status: 'pending' }])).toBe(true);
+  });
+
+  it('normalizes inline rename input to single-line whitespace', () => {
+    expect(normalizeSessionTitle('  Fix   the login\n bug  ')).toBe('Fix the login bug');
+    expect(normalizeSessionTitle('   ')).toBe('');
   });
 
   it('shows the placeholder while pending and the stored title once done', () => {

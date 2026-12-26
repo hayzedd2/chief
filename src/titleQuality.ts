@@ -13,6 +13,8 @@ const MAX_REPLY_CHARS = 200;
 const FALLBACK_TITLE_WORDS = 5;
 
 const VAGUE_MESSAGE = /^(hi|hello|hey|continue|fix this|help|test)[!.?\s]*$/i;
+const SMALL_TALK_MESSAGE =
+  /^(?:(?:hi+|hey+|hello+|hiya|howdy|yo|sup|greetings)(?:[ ,]+(?:there|chief|again))?|good (?:morning|afternoon|evening)(?:[ ,]+(?:there|chief))?|thanks(?:[ ,]+(?:a lot|again|chief))?|thank you(?:[ ,]+(?:so much|again|chief))?|thx|how are you(?: doing)?|how(?:'s|’s| is) it going)$/i;
 const FILLER_TITLE = /^(sure\b|here(?:'s| is| are)\b|i['’]m sorry\b|as an ai\b|sorry\b)/i;
 const GENERIC_TITLE = /^(new chat|chat|conversation|untitled)$/i;
 const FALLBACK_PREFIX =
@@ -71,6 +73,15 @@ export function cleanTitle(raw: string): string {
       .trim();
   }
   return text.replace(/\s+/g, ' ');
+}
+
+/** Detect greetings/small talk that should not be sent to the title model. */
+export function isSmallTalkMessage(first: string): boolean {
+  const message = first
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[!.?]+$/g, '');
+  return SMALL_TALK_MESSAGE.test(message);
 }
 
 /** Accept a short, specific task title or explain why it was rejected. */
