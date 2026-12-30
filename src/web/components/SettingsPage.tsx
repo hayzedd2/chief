@@ -8,7 +8,6 @@ import {
   Settings2,
   Shield,
   SlidersHorizontal,
-  Trash2,
   Wrench,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -237,7 +236,7 @@ export function SettingsPage({
         <span className="text-[13px] font-medium text-[#d4d4d4]">Settings</span>
       </header>
 
-      <div className="flex min-h-0 flex-1 justify-center overflow-y-auto px-6 py-10 scrollbar-subtle">
+      <div className="flex min-h-0 flex-1 justify-center overflow-y-auto px-6 pt-10 pb-20 scrollbar-subtle">
         <div className="w-full max-w-[680px]">
           <h1 className="text-2xl font-semibold tracking-tight text-[#f2f2f2]">Settings</h1>
           <p className="mt-2 max-w-[520px] text-sm leading-6 text-[#9a9a9a]">
@@ -662,9 +661,7 @@ export function SettingsPage({
                 variant="secondary"
                 size="sm"
                 onClick={onClearRecentProjects}
-                className="gap-1.5"
               >
-                <Trash2 className="size-3.5" aria-hidden="true" />
                 Clear recent projects
               </Button>
               <Button
@@ -672,9 +669,7 @@ export function SettingsPage({
                 variant="secondary"
                 size="sm"
                 onClick={onResetLocalPreferences}
-                className="gap-1.5"
               >
-                <RefreshCw className="size-3.5" aria-hidden="true" />
                 Reset browser preferences
               </Button>
             </div>
