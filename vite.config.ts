@@ -21,6 +21,7 @@ export default defineConfig({
       '/files': 'http://127.0.0.1:8787',
       '/file': 'http://127.0.0.1:8787',
       '/project': 'http://127.0.0.1:8787',
+      '/settings': 'http://127.0.0.1:8787',
       '/stop': 'http://127.0.0.1:8787',
       '/sessions': 'http://127.0.0.1:8787',
       '/shells': 'http://127.0.0.1:8787',
