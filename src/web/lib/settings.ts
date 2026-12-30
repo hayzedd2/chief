@@ -13,9 +13,6 @@ export interface UpdateSettingsResult {
 
 export interface McpServerStatusInfo {
   name: string;
-  description?: string;
-  keywords?: string[];
-  transport: 'stdio' | 'http' | 'sse';
   connected: boolean;
   tools: number;
   error?: string;
@@ -23,8 +20,6 @@ export interface McpServerStatusInfo {
 
 export interface SkillStatusInfo {
   name: string;
-  description: string;
-  path: string;
 }
 
 export interface ServerStatus {
@@ -32,11 +27,8 @@ export interface ServerStatus {
   projectRoot: string;
   dbPath: string;
   logsDir: string;
-  mcpConfigPaths: string[];
   mcpServers: McpServerStatusInfo[];
-  mcpWarnings: string[];
   skills: SkillStatusInfo[];
-  skillDirectories: string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -45,12 +37,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function readString(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
-}
-
-function readStringArray(value: unknown): string[] | null {
-  if (!Array.isArray(value)) return null;
-  if (value.some((item) => typeof item !== 'string')) return null;
-  return value as string[];
 }
 
 export function parseAppSettings(value: unknown): AppSettings | null {
@@ -71,25 +57,18 @@ export function parseAppSettings(value: unknown): AppSettings | null {
 function parseMcpServer(value: unknown): McpServerStatusInfo | null {
   if (!isRecord(value)) return null;
   const name = readString(value.name);
-  const transport = value.transport;
   if (
     !name ||
-    (transport !== 'stdio' && transport !== 'http' && transport !== 'sse') ||
     typeof value.connected !== 'boolean' ||
     typeof value.tools !== 'number'
   ) {
     return null;
   }
-  const description = readString(value.description);
   const error = readString(value.error);
-  const keywords = readStringArray(value.keywords);
   return {
     name,
-    transport,
     connected: value.connected,
     tools: value.tools,
-    ...(description ? { description } : {}),
-    ...(keywords ? { keywords } : {}),
     ...(error ? { error } : {}),
   };
 }
@@ -97,10 +76,7 @@ function parseMcpServer(value: unknown): McpServerStatusInfo | null {
 function parseSkill(value: unknown): SkillStatusInfo | null {
   if (!isRecord(value)) return null;
   const name = readString(value.name);
-  const description = readString(value.description);
-  const skillPath = readString(value.path);
-  if (!name || description === null || !skillPath) return null;
-  return { name, description, path: skillPath };
+  return name ? { name } : null;
 }
 
 export function parseServerStatus(value: unknown): ServerStatus | null {
@@ -109,17 +85,11 @@ export function parseServerStatus(value: unknown): ServerStatus | null {
   const projectRoot = readString(value.projectRoot);
   const dbPath = readString(value.dbPath);
   const logsDir = readString(value.logsDir);
-  const mcpConfigPaths = readStringArray(value.mcpConfigPaths);
-  const mcpWarnings = readStringArray(value.mcpWarnings);
-  const skillDirectories = readStringArray(value.skillDirectories);
   if (
     !version ||
     !projectRoot ||
     !dbPath ||
     !logsDir ||
-    !mcpConfigPaths ||
-    !mcpWarnings ||
-    !skillDirectories ||
     !Array.isArray(value.mcpServers) ||
     !Array.isArray(value.skills)
   ) {
@@ -136,10 +106,7 @@ export function parseServerStatus(value: unknown): ServerStatus | null {
     projectRoot,
     dbPath,
     logsDir,
-    mcpConfigPaths,
     mcpServers,
-    mcpWarnings,
     skills,
-    skillDirectories,
   };
 }

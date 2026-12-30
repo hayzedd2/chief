@@ -236,14 +236,6 @@ export function parseMcpConfig(raw: unknown): McpConfig {
   return { mcpServers };
 }
 
-/** Config file paths that Chief will read, in merge order, without reading them. */
-export function resolveMcpConfigPaths(
-  projectRoot: string,
-  options: McpConfigLoadOptions = {},
-): string[] {
-  return resolveConfigPaths(projectRoot, options).paths;
-}
-
 function resolveConfigPaths(
   projectRoot: string,
   options: McpConfigLoadOptions,

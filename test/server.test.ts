@@ -485,12 +485,13 @@ describe('session API', () => {
       dbPath,
     });
     expect(status).not.toHaveProperty('protectedTools');
+    expect(status).not.toHaveProperty('mcpConfigPaths');
+    expect(status).not.toHaveProperty('mcpWarnings');
+    expect(status).not.toHaveProperty('skillDirectories');
     expect(status.projectRoot).toBe(await realpath(workspace));
     expect(typeof status.logsDir).toBe('string');
-    expect(Array.isArray(status.mcpConfigPaths)).toBe(true);
     expect(status.mcpServers).toEqual([]);
-    expect(Array.isArray(status.skills)).toBe(true);
-    expect(status.skillDirectories).toHaveLength(2);
+    expect(status.skills).toEqual([]);
   });
 
   it('streams assistant deltas over SSE before the model finishes and persists only the final events', async () => {

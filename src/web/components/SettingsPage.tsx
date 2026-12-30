@@ -541,85 +541,41 @@ export function SettingsPage({
             </div>
 
             {serverStatus ? (
-              <div className="mt-4 space-y-4 border-t border-[#262626] pt-4">
+              <div className="mt-4 space-y-3 border-t border-[#262626] pt-4">
                 <div>
-                  <h3 className="text-[11px] font-medium tracking-wide text-[#8a8a8a] uppercase">
-                    MCP config paths
-                  </h3>
-                  {serverStatus.mcpConfigPaths.length === 0 ? (
-                    <p className="mt-1.5 text-xs text-[#777777]">
-                      No MCP config paths are configured.
-                    </p>
-                  ) : (
-                    <ul className="mt-1.5 space-y-1">
-                      {serverStatus.mcpConfigPaths.map((configPath) => (
-                        <li
-                          key={configPath}
-                          className="font-mono text-[11px] leading-5 break-all text-[#a8a8a8]"
-                        >
-                          {configPath}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-
-                <div>
-                  <h3 className="text-[11px] font-medium tracking-wide text-[#8a8a8a] uppercase">
-                    MCP servers
-                  </h3>
                   {serverStatus.mcpServers.length === 0 ? (
-                    <p className="mt-1.5 text-xs text-[#777777]">
-                      No MCP servers connected.
-                    </p>
+                    <p className="text-xs text-[#777777]">No MCP servers connected.</p>
                   ) : (
-                    <ul className="mt-2 space-y-1.5">
+                    <ul className="space-y-1.5">
                       {serverStatus.mcpServers.map((server) => (
                         <li
                           key={server.name}
-                          className="flex items-start justify-between gap-3 border border-[#262626] bg-[#161616] px-3 py-2"
+                          className="border border-[#262626] bg-[#161616] px-3 py-2"
                         >
-                          <div className="min-w-0">
+                          <div className="flex items-center justify-between gap-3">
                             <span className="font-mono text-xs text-[#d4d4d4]">
                               {server.name}
                             </span>
-                            {server.description ? (
-                              <p className="mt-0.5 text-xs leading-5 text-[#8f8f8f]">
-                                {server.description}
-                              </p>
-                            ) : null}
-                            {server.error ? (
-                              <p className="mt-1 text-xs leading-5 break-words text-destructive">
-                                {server.error}
-                              </p>
-                            ) : null}
+                            <span
+                              className={cn(
+                                'shrink-0 text-[11px] whitespace-nowrap',
+                                server.connected ? 'text-[#79c98f]' : 'text-destructive',
+                              )}
+                            >
+                              {server.connected
+                                ? `Connected · ${server.tools} tools`
+                                : 'Failed'}
+                            </span>
                           </div>
-                          <span
-                            className={cn(
-                              'shrink-0 text-[11px] whitespace-nowrap',
-                              server.connected ? 'text-[#79c98f]' : 'text-destructive',
-                            )}
-                          >
-                            {server.connected
-                              ? `Connected · ${server.tools} tools · ${server.transport}`
-                              : `Failed · ${server.transport}`}
-                          </span>
+                          {server.error ? (
+                            <p className="mt-1 text-xs leading-5 break-words text-destructive">
+                              {server.error}
+                            </p>
+                          ) : null}
                         </li>
                       ))}
                     </ul>
                   )}
-                  {serverStatus.mcpWarnings.length > 0 ? (
-                    <ul className="mt-2 space-y-1">
-                      {serverStatus.mcpWarnings.map((warning, index) => (
-                        <li
-                          key={`${index}-${warning}`}
-                          className="text-xs leading-5 break-words text-[#d9a5a5]"
-                        >
-                          {warning}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
                 </div>
 
                 <div>
@@ -629,30 +585,17 @@ export function SettingsPage({
                   {serverStatus.skills.length === 0 ? (
                     <p className="mt-1.5 text-xs text-[#777777]">No skills discovered.</p>
                   ) : (
-                    <ul className="mt-2 space-y-1.5">
+                    <ul className="mt-1.5 flex flex-wrap gap-1.5">
                       {serverStatus.skills.map((skill) => (
                         <li
-                          key={`${skill.name}-${skill.path}`}
-                          className="border border-[#262626] bg-[#161616] px-3 py-2"
+                          key={skill.name}
+                          className="border border-[#262626] bg-[#161616] px-2 py-1 font-mono text-xs text-[#d4d4d4]"
                         >
-                          <span className="font-mono text-xs text-[#d4d4d4]">
-                            {skill.name}
-                          </span>
-                          <p className="mt-0.5 text-xs leading-5 text-[#8f8f8f]">
-                            {skill.description}
-                          </p>
-                          <p className="mt-0.5 font-mono text-[11px] leading-5 break-all text-[#6f6f6f]">
-                            {skill.path}
-                          </p>
+                          {skill.name}
                         </li>
                       ))}
                     </ul>
                   )}
-                  {serverStatus.skillDirectories.length > 0 ? (
-                    <p className="mt-2 font-mono text-[11px] leading-5 break-all text-[#6f6f6f]">
-                      Search paths: {serverStatus.skillDirectories.join(', ')}
-                    </p>
-                  ) : null}
                 </div>
               </div>
             ) : (

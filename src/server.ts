@@ -12,7 +12,6 @@ import type { PermissionDecision } from './events.js';
 import {
   createMcpManager,
   McpManager,
-  resolveMcpConfigPaths,
   type McpConfig,
 } from './mcp.js';
 import { PermissionManager } from './permissions.js';
@@ -435,28 +434,18 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
       if (method === 'GET' && pathname === '/settings/status') {
         const mcp = await mcpReady;
         const skills = discoverSkills(skillDirectories(activeProjectRoot));
-        const mcpConfigPaths =
-          options?.mcpConfig === false
-            ? []
-            : resolveMcpConfigPaths(activeProjectRoot, {
-                ...(options?.mcpConfigPath
-                  ? { configPath: options.mcpConfigPath }
-                  : {}),
-              });
         sendJson(res, 200, {
           version: APP_VERSION,
           projectRoot: activeProjectRoot,
           dbPath: db.dbPath,
           logsDir: path.resolve(process.cwd(), 'logs'),
-          mcpConfigPaths,
-          mcpServers: mcp.getStatuses(),
-          mcpWarnings: mcp.getWarnings(),
-          skills: skills.map(({ name, description, path: skillPath }) => ({
-            name,
-            description,
-            path: skillPath,
+          mcpServers: mcp.getStatuses().map((status) => ({
+            name: status.name,
+            connected: status.connected,
+            tools: status.tools,
+            ...(status.error ? { error: status.error } : {}),
           })),
-          skillDirectories: skillDirectories(activeProjectRoot),
+          skills: skills.map(({ name }) => ({ name })),
         });
         return;
       }

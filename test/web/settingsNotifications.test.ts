@@ -20,32 +20,20 @@ const SERVER_STATUS: ServerStatus = {
   projectRoot: '/tmp/project',
   dbPath: '/tmp/project/data/chief.db',
   logsDir: '/tmp/project/logs',
-  mcpConfigPaths: ['/Users/me/.chief/mcp.json'],
   mcpServers: [
     {
       name: 'docket',
-      description: 'Docket tools',
-      transport: 'stdio',
       connected: true,
       tools: 2,
     },
     {
       name: 'broken',
-      transport: 'http',
       connected: false,
       tools: 0,
       error: 'connection refused',
     },
   ],
-  mcpWarnings: ['MCP server "broken" failed to connect'],
-  skills: [
-    {
-      name: 'commit-mood',
-      description: 'Write good commits',
-      path: '/tmp/project/skills/commit-mood/SKILL.md',
-    },
-  ],
-  skillDirectories: ['/tmp/project/skills', '/Users/me/.chief/skills'],
+  skills: [{ name: 'commit-mood' }],
 };
 
 describe('SettingsPage', () => {
@@ -245,13 +233,16 @@ describe('SettingsPage', () => {
       onRefreshStatus: onRefresh,
     });
     const content = text(renderer);
-    expect(content).toContain('/Users/me/.chief/mcp.json');
     expect(content).toContain('docket');
-    expect(content).toContain('Connected · 2 tools · stdio');
+    expect(content).toContain('Connected · 2 tools');
     expect(content).toContain('connection refused');
     expect(content).toContain('commit-mood');
     expect(content).toContain('/tmp/project/data/chief.db');
     expect(content).toContain('0.1.0');
+    expect(content).not.toContain('stdio');
+    expect(content).not.toContain('Docket tools');
+    expect(content).not.toContain('Write good commits');
+    expect(content).not.toContain('Search paths');
 
     const refresh = buttonWithText(renderer, 'Refresh');
     await act(async () => {
