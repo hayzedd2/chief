@@ -675,16 +675,18 @@ export function SettingsPage({
             </div>
           </section>
 
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            onClick={onBackToChat}
-            className="mt-6 gap-1.5"
-          >
-            <ArrowLeft className="size-3.5" aria-hidden="true" />
-            Back to chat
-          </Button>
+          <div className="mt-6 pb-12">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={onBackToChat}
+              className="gap-1.5"
+            >
+              <ArrowLeft className="size-3.5" aria-hidden="true" />
+              Back to chat
+            </Button>
+          </div>
         </div>
       </div>
     </div>
