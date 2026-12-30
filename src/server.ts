@@ -407,12 +407,12 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
         return;
       }
 
-      if (method === 'GET' && pathname === '/settings') {
+      if (method === 'GET' && pathname === '/api/settings') {
         sendJson(res, 200, settingsResponse());
         return;
       }
 
-      if (method === 'PATCH' && pathname === '/settings') {
+      if (method === 'PATCH' && pathname === '/api/settings') {
         const body = await readJsonBody(req);
         const parsed = parseSettingsPatch(body);
         if (!parsed.ok) {
@@ -431,7 +431,7 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
         return;
       }
 
-      if (method === 'GET' && pathname === '/settings/status') {
+      if (method === 'GET' && pathname === '/api/settings/status') {
         const mcp = await mcpReady;
         const skills = discoverSkills(skillDirectories(activeProjectRoot));
         sendJson(res, 200, {

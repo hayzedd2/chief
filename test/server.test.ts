@@ -376,9 +376,9 @@ describe('session API', () => {
     }
   });
 
-  it('persists server settings and exposes them through /settings and /config', async () => {
+  it('persists server settings and exposes them through /api/settings and /config', async () => {
     const first = await startServer([]);
-    const defaults = await json(await fetch(`${first.baseUrl}/settings`));
+    const defaults = await json(await fetch(`${first.baseUrl}/api/settings`));
     expect(defaults).toMatchObject({
       permissionMode: 'safe',
       defaultThink: false,
@@ -386,14 +386,14 @@ describe('session API', () => {
     });
     expect(defaults).not.toHaveProperty('allowedTools');
 
-    const invalid = await fetch(`${first.baseUrl}/settings`, {
+    const invalid = await fetch(`${first.baseUrl}/api/settings`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ permissionMode: 'always' }),
     });
     expect(invalid.status).toBe(400);
 
-    const updatedResponse = await fetch(`${first.baseUrl}/settings`, {
+    const updatedResponse = await fetch(`${first.baseUrl}/api/settings`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -419,7 +419,7 @@ describe('session API', () => {
     await first.close();
 
     const second = await startServer([]);
-    expect(await json(await fetch(`${second.baseUrl}/settings`))).toEqual(updated);
+    expect(await json(await fetch(`${second.baseUrl}/api/settings`))).toEqual(updated);
     expect(await json(await fetch(`${second.baseUrl}/config`))).toMatchObject({
       model: 'custom-model',
       think: true,
@@ -437,7 +437,7 @@ describe('session API', () => {
     ]);
 
     const patchMode = async (permissionMode: 'ask' | 'safe' | 'trust') => {
-      const response = await fetch(`${baseUrl}/settings`, {
+      const response = await fetch(`${baseUrl}/api/settings`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ permissionMode }),
@@ -477,7 +477,7 @@ describe('session API', () => {
 
   it('returns MCP, skills, and diagnostics status', async () => {
     const { baseUrl } = await startServer([], {}, { mcpConfig: false });
-    const response = await fetch(`${baseUrl}/settings/status`);
+    const response = await fetch(`${baseUrl}/api/settings/status`);
     expect(response.status).toBe(200);
     const status = await json<Record<string, any>>(response);
     expect(status).toMatchObject({

@@ -1247,7 +1247,7 @@ export function useChat(): ChatController {
   const updateSettings = useCallback(
     async (patch: Partial<AppSettings>): Promise<UpdateSettingsResult> => {
       try {
-        const response = await fetch('/settings', {
+        const response = await fetch('/api/settings', {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(patch),
@@ -1283,7 +1283,7 @@ export function useChat(): ChatController {
     statusSeqRef.current = seq;
     setStatusLoading(true);
     try {
-      const response = await fetch('/settings/status');
+      const response = await fetch('/api/settings/status');
       if (!response.ok) return;
       const data = (await response.json()) as unknown;
       if (seq !== statusSeqRef.current) return;
