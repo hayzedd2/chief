@@ -6,10 +6,30 @@
  * requested from a user gesture (the settings toggle).
  */
 
-export const NOTIFICATIONS_PREF_KEY = 'chief.notificationsEnabled';
+export const NOTIFICATIONS_PREF_KEY = 'chief.notifications';
+export const LEGACY_NOTIFICATIONS_PREF_KEY = 'chief.notificationsEnabled';
 export const NOTIFICATION_ICON = '/chief-favicon.svg';
 
 export type NotificationPermissionState = NotificationPermission | 'unsupported';
+export type NotificationEvent = 'complete' | 'permission' | 'question' | 'shell';
+
+export interface NotificationPreferences {
+  enabled: boolean;
+  onComplete: boolean;
+  onPermission: boolean;
+  onQuestion: boolean;
+  onShell: boolean;
+  sound: boolean;
+}
+
+export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  enabled: false,
+  onComplete: true,
+  onPermission: true,
+  onQuestion: true,
+  onShell: true,
+  sound: false,
+};
 
 export interface DesktopNotificationPayload {
   title: string;
@@ -29,6 +49,14 @@ function truncate(text: string, maxLength: number): string {
   return `${clean.slice(0, maxLength - 1).trimEnd()}…`;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function booleanOr(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
 export function notificationsSupported(): boolean {
   return typeof window !== 'undefined' && typeof Notification !== 'undefined';
 }
@@ -38,26 +66,65 @@ export function getNotificationPermission(): NotificationPermissionState {
   return Notification.permission;
 }
 
-export function readNotificationsEnabled(): boolean {
-  if (typeof window === 'undefined') return false;
+export function readNotificationPreferences(): NotificationPreferences {
+  const defaults = { ...DEFAULT_NOTIFICATION_PREFERENCES };
+  if (typeof window === 'undefined') return defaults;
   try {
-    return window.localStorage.getItem(NOTIFICATIONS_PREF_KEY) === 'true';
+    const raw = window.localStorage.getItem(NOTIFICATIONS_PREF_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (isRecord(parsed)) {
+        return {
+          enabled: booleanOr(parsed.enabled, defaults.enabled),
+          onComplete: booleanOr(parsed.onComplete, defaults.onComplete),
+          onPermission: booleanOr(parsed.onPermission, defaults.onPermission),
+          onQuestion: booleanOr(parsed.onQuestion, defaults.onQuestion),
+          onShell: booleanOr(parsed.onShell, defaults.onShell),
+          sound: booleanOr(parsed.sound, defaults.sound),
+        };
+      }
+    }
+    const legacyEnabled =
+      window.localStorage.getItem(LEGACY_NOTIFICATIONS_PREF_KEY) === 'true';
+    return { ...defaults, enabled: legacyEnabled };
   } catch {
-    return false;
+    return defaults;
   }
 }
 
-export function writeNotificationsEnabled(enabled: boolean): void {
+export function writeNotificationPreferences(preferences: NotificationPreferences): void {
   if (typeof window === 'undefined') return;
   try {
-    if (enabled) {
-      window.localStorage.setItem(NOTIFICATIONS_PREF_KEY, 'true');
-    } else {
-      window.localStorage.removeItem(NOTIFICATIONS_PREF_KEY);
-    }
+    window.localStorage.setItem(NOTIFICATIONS_PREF_KEY, JSON.stringify(preferences));
+    window.localStorage.removeItem(LEGACY_NOTIFICATIONS_PREF_KEY);
   } catch {
     // Ignore storage failures (private mode, quota).
   }
+}
+
+export function resetNotificationPreferences(): NotificationPreferences {
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(NOTIFICATIONS_PREF_KEY);
+      window.localStorage.removeItem(LEGACY_NOTIFICATIONS_PREF_KEY);
+    } catch {
+      // Ignore storage failures (private mode, quota).
+    }
+  }
+  return { ...DEFAULT_NOTIFICATION_PREFERENCES };
+}
+
+/** Legacy boolean helper kept for older callers and preferences. */
+export function readNotificationsEnabled(): boolean {
+  return readNotificationPreferences().enabled;
+}
+
+/** Legacy boolean helper kept for older callers and preferences. */
+export function writeNotificationsEnabled(enabled: boolean): void {
+  writeNotificationPreferences({
+    ...readNotificationPreferences(),
+    enabled,
+  });
 }
 
 export async function requestNotificationPermission(): Promise<NotificationPermissionState> {
@@ -90,6 +157,33 @@ export function shouldShowNotification(options: {
   return options.enabled && options.permission === 'granted' && options.inBackground;
 }
 
+export function shouldNotifyForEvent(options: {
+  preferences: NotificationPreferences;
+  event: NotificationEvent;
+  permission: NotificationPermissionState;
+  inBackground: boolean;
+}): boolean {
+  if (
+    !shouldShowNotification({
+      enabled: options.preferences.enabled,
+      permission: options.permission,
+      inBackground: options.inBackground,
+    })
+  ) {
+    return false;
+  }
+  switch (options.event) {
+    case 'complete':
+      return options.preferences.onComplete;
+    case 'permission':
+      return options.preferences.onPermission;
+    case 'question':
+      return options.preferences.onQuestion;
+    case 'shell':
+      return options.preferences.onShell;
+  }
+}
+
 export function permissionNotification(
   sessionTitle: string,
   toolName: string,
@@ -104,6 +198,42 @@ export function permissionNotification(
   const session = truncate(sessionTitle, 60);
   return {
     title: 'Chief needs permission',
+    body: session ? `${session} — ${detail}` : detail,
+  };
+}
+
+export function questionNotification(
+  sessionTitle: string,
+  question: string,
+): NotificationContent {
+  const session = truncate(sessionTitle, 60);
+  const text = truncate(question, 140);
+  return {
+    title: 'Chief has a question',
+    body: session ? `${session} — ${text}` : text,
+  };
+}
+
+export function shellNotification(options: {
+  sessionTitle: string;
+  command: string;
+  status: 'finished' | 'failed' | 'stopped';
+  exitCode: number | null;
+}): NotificationContent {
+  const title =
+    options.status === 'stopped'
+      ? 'Shell stopped'
+      : options.status === 'failed'
+        ? 'Shell failed'
+        : 'Shell finished';
+  const exit =
+    options.status === 'failed' && options.exitCode !== null
+      ? ` (exit ${options.exitCode})`
+      : '';
+  const detail = `${truncate(options.command, 120)}${exit}`;
+  const session = truncate(options.sessionTitle, 50);
+  return {
+    title,
     body: session ? `${session} — ${detail}` : detail,
   };
 }
@@ -152,9 +282,40 @@ export function showDesktopNotification(
   }
 }
 
+/** Play a short built-in beep using the Web Audio API. Failures are ignored. */
+export function playNotificationSound(): void {
+  if (typeof window === 'undefined') return;
+  const AudioCtor =
+    window.AudioContext ??
+    (window as typeof window & { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+  if (!AudioCtor) return;
+  try {
+    const context = new AudioCtor();
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.type = 'sine';
+    oscillator.frequency.setValueAtTime(880, context.currentTime);
+    oscillator.frequency.exponentialRampToValueAtTime(660, context.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.0001, context.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.08, context.currentTime + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.18);
+    oscillator.connect(gain);
+    gain.connect(context.destination);
+    oscillator.onended = () => {
+      void context.close().catch(() => undefined);
+    };
+    oscillator.start();
+    oscillator.stop(context.currentTime + 0.18);
+    void context.resume?.().catch(() => undefined);
+  } catch {
+    // Audio may be blocked by autoplay policies or unavailable.
+  }
+}
+
 export function testNotificationContent(): NotificationContent {
   return {
     title: 'Chief notifications are working',
-    body: 'You will be notified when a reply finishes or Chief needs permission while Chief is in the background.',
+    body: 'You will be notified when a reply finishes, Chief needs permission, a question is waiting, or a background shell ends.',
   };
 }

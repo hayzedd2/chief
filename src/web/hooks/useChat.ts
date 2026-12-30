@@ -11,16 +11,30 @@ import {
   getNotificationPermission,
   isPageInBackground,
   permissionNotification,
-  readNotificationsEnabled,
+  playNotificationSound,
+  questionNotification,
+  readNotificationPreferences,
   requestNotificationPermission,
-  shouldShowNotification,
+  resetNotificationPreferences,
+  shellNotification,
+  shouldNotifyForEvent,
   showDesktopNotification,
   testNotificationContent,
-  writeNotificationsEnabled,
+  writeNotificationPreferences,
+  type NotificationContent,
+  type NotificationEvent,
   type NotificationPermissionState,
+  type NotificationPreferences,
 } from '../lib/notifications';
 import { projectNameFromPath } from '../lib/project';
 import { parseSessionPath, isSettingsPath, sessionPath } from '../lib/sessionRoute';
+import {
+  parseAppSettings,
+  parseServerStatus,
+  type AppSettings,
+  type ServerStatus,
+  type UpdateSettingsResult,
+} from '../lib/settings';
 import {
   hasPendingTitles,
   nextTitlePollDelay,
@@ -160,15 +174,20 @@ export function useChat(): ChatController {
   const [shells, setShells] = useState<ShellInfo[]>([]);
   const [shellsLoaded, setShellsLoaded] = useState(false);
   const [shellNotices, setShellNotices] = useState<ShellNotice[]>([]);
-  const [notificationsEnabled, setNotificationsEnabledState] = useState<boolean>(
-    () => readNotificationsEnabled() && getNotificationPermission() === 'granted',
-  );
+  const [notificationPreferences, setNotificationPreferencesState] =
+    useState<NotificationPreferences>(() => readNotificationPreferences());
   const [notificationPermission, setNotificationPermission] =
     useState<NotificationPermissionState>(() => getNotificationPermission());
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const notificationsEnabled =
+    notificationPreferences.enabled && notificationPermission === 'granted';
   const hasRunningShell = shells.some((shell) => shell.status === 'running');
 
   const activeRef = useRef(false);
-  const notificationsEnabledRef = useRef(notificationsEnabled);
+  const notificationPreferencesRef = useRef(notificationPreferences);
+  const statusSeqRef = useRef(0);
   const sessionsRef = useRef<SessionSummary[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const stoppedRef = useRef(false);
@@ -191,6 +210,10 @@ export function useChat(): ChatController {
   }, [sessions]);
 
   useEffect(() => {
+    notificationPreferencesRef.current = notificationPreferences;
+  }, [notificationPreferences]);
+
+  useEffect(() => {
     const syncPermission = (): void => {
       setNotificationPermission(getNotificationPermission());
     };
@@ -208,6 +231,40 @@ export function useChat(): ChatController {
     setProjectRoot(root);
     setProjectName(name || projectNameFromPath(root) || 'project');
   }, []);
+
+  const sessionLabelFor = useCallback((fallback = 'Current chat'): string => {
+    const id = currentSessionIdRef.current;
+    const session = id
+      ? sessionsRef.current.find((item) => item.id === id)
+      : undefined;
+    const title = session?.title.trim();
+    if (title && title !== 'New chat') return title;
+    return fallback;
+  }, []);
+
+  const notifyEvent = useCallback(
+    (
+      event: NotificationEvent,
+      payload: NotificationContent,
+      options: { tag: string; requireInteraction?: boolean },
+    ): void => {
+      const preferences = notificationPreferencesRef.current;
+      const allowed = shouldNotifyForEvent({
+        preferences,
+        event,
+        permission: getNotificationPermission(),
+        inBackground: isPageInBackground(),
+      });
+      if (!allowed) return;
+      showDesktopNotification({
+        ...payload,
+        tag: options.tag,
+        ...(options.requireInteraction ? { requireInteraction: true } : {}),
+      });
+      if (preferences.sound) playNotificationSound();
+    },
+    [],
+  );
 
   const cancelStreamFrame = useCallback((queue: PendingStreamQueue): void => {
     if (queue.frame === null) return;
@@ -344,11 +401,23 @@ export function useChat(): ChatController {
       setShellsLoaded(true);
       if (notices.length > 0) {
         setShellNotices((prev) => [...prev, ...notices]);
+        for (const notice of notices) {
+          notifyEvent(
+            'shell',
+            shellNotification({
+              sessionTitle: sessionLabelFor(),
+              command: notice.command,
+              status: notice.status,
+              exitCode: notice.exitCode,
+            }),
+            { tag: `chief-shell-${notice.id}` },
+          );
+        }
       }
     } catch {
       // Keep the previous shell state while the backend is unreachable.
     }
-  }, []);
+  }, [notifyEvent, sessionLabelFor]);
 
   const refreshSessions = useCallback(async (): Promise<void> => {
     const seq = sessionsSeqRef.current + 1;
@@ -479,6 +548,9 @@ export function useChat(): ChatController {
         const config = (await response.json()) as ServerConfig;
         if (cancelled) return;
 
+        if (config.settings) {
+          setSettings(config.settings);
+        }
         setModel(config.model || DEFAULT_MODEL);
         setModels(
           Array.isArray(config.models) && config.models.length > 0
@@ -624,37 +696,30 @@ export function useChat(): ChatController {
       let lastAssistantText = '';
       let sawError = false;
 
-      const sessionLabel = (): string => {
-        const id = currentSessionIdRef.current;
-        const session = id
-          ? sessionsRef.current.find((item) => item.id === id)
-          : undefined;
-        const title = session?.title.trim();
-        if (title && title !== 'New chat') return title;
-        return prompt.replace(/\s+/g, ' ').trim().slice(0, 60) || 'Current chat';
-      };
-      const canNotify = (): boolean =>
-        shouldShowNotification({
-          enabled: notificationsEnabledRef.current,
-          permission: getNotificationPermission(),
-          inBackground: isPageInBackground(),
-        });
+      const sessionLabel = (): string =>
+        sessionLabelFor(
+          prompt.replace(/\s+/g, ' ').trim().slice(0, 60) || 'Current chat',
+        );
       const notifyCompletion = (finalText: string, hasError: boolean): void => {
-        if (!canNotify()) return;
-        showDesktopNotification({
-          ...completionNotification({
+        notifyEvent(
+          'complete',
+          completionNotification({
             sessionTitle: sessionLabel(),
             finalText,
             hasError,
           }),
-          tag: `chief-completion-${currentSessionIdRef.current ?? 'draft'}`,
-        });
+          { tag: `chief-completion-${currentSessionIdRef.current ?? 'draft'}` },
+        );
       };
       const notifyPermission = (id: string, name: string, preview: string): void => {
-        if (!canNotify()) return;
-        showDesktopNotification({
-          ...permissionNotification(sessionLabel(), name, preview),
+        notifyEvent('permission', permissionNotification(sessionLabel(), name, preview), {
           tag: `chief-permission-${id}`,
+          requireInteraction: true,
+        });
+      };
+      const notifyQuestion = (id: string, question: string): void => {
+        notifyEvent('question', questionNotification(sessionLabel(), question), {
+          tag: `chief-question-${id}`,
           requireInteraction: true,
         });
       };
@@ -787,6 +852,9 @@ export function useChat(): ChatController {
             if (event.type === 'permission_request') {
               notifyPermission(event.id, event.name, event.preview);
             }
+            if (event.type === 'question') {
+              notifyQuestion(event.id, event.question);
+            }
 
             if (event.type === 'tool_start') {
               toolNames.set(event.id, event.name);
@@ -891,10 +959,12 @@ export function useChat(): ChatController {
       cancelStreamFrame,
       flushStreamQueue,
       model,
+      notifyEvent,
       queueStreamDelta,
       refreshFiles,
       refreshSessions,
       refreshShells,
+      sessionLabelFor,
       think,
     ],
   );
@@ -1135,19 +1205,33 @@ export function useChat(): ChatController {
     setEvents((previous) => [...previous, { type: 'permission_decision', id, decision }]);
   }, []);
 
-  const setNotificationsEnabled = useCallback(async (enabled: boolean): Promise<void> => {
-    if (!enabled) {
-      notificationsEnabledRef.current = false;
-      writeNotificationsEnabled(false);
-      setNotificationsEnabledState(false);
-      return;
-    }
-    const permission = await requestNotificationPermission();
-    setNotificationPermission(permission);
-    const active = permission === 'granted';
-    notificationsEnabledRef.current = active;
-    writeNotificationsEnabled(active);
-    setNotificationsEnabledState(active);
+  const updateNotificationPreferences = useCallback(
+    (patch: Partial<NotificationPreferences>): void => {
+      const next = { ...notificationPreferencesRef.current, ...patch };
+      notificationPreferencesRef.current = next;
+      writeNotificationPreferences(next);
+      setNotificationPreferencesState(next);
+    },
+    [],
+  );
+
+  const setNotificationsEnabled = useCallback(
+    async (enabled: boolean): Promise<void> => {
+      if (!enabled) {
+        updateNotificationPreferences({ enabled: false });
+        return;
+      }
+      const permission = await requestNotificationPermission();
+      setNotificationPermission(permission);
+      updateNotificationPreferences({ enabled: permission === 'granted' });
+    },
+    [updateNotificationPreferences],
+  );
+
+  const resetLocalPreferences = useCallback((): void => {
+    const next = resetNotificationPreferences();
+    notificationPreferencesRef.current = next;
+    setNotificationPreferencesState(next);
   }, []);
 
   const sendTestNotification = useCallback((): void => {
@@ -1155,6 +1239,61 @@ export function useChat(): ChatController {
       ...testNotificationContent(),
       tag: 'chief-test-notification',
     });
+    if (notificationPreferencesRef.current.sound) {
+      playNotificationSound();
+    }
+  }, []);
+
+  const updateSettings = useCallback(
+    async (patch: Partial<AppSettings>): Promise<UpdateSettingsResult> => {
+      try {
+        const response = await fetch('/settings', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        });
+        const data = (await response.json().catch(() => null)) as unknown;
+        if (!response.ok) {
+          const message =
+            isRecord(data) && typeof data.error === 'string'
+              ? data.error
+              : `Could not save settings (${response.status})`;
+          return { ok: false, error: message };
+        }
+        const next = parseAppSettings(data);
+        if (!next) {
+          return { ok: false, error: 'Server returned invalid settings.' };
+        }
+        setSettings(next);
+        if (patch.defaultModel !== undefined) setModel(next.defaultModel);
+        if (patch.defaultThink !== undefined) setThink(next.defaultThink);
+        return { ok: true };
+      } catch (cause) {
+        return {
+          ok: false,
+          error: cause instanceof Error ? cause.message : 'Could not save settings.',
+        };
+      }
+    },
+    [],
+  );
+
+  const refreshSettingsStatus = useCallback(async (): Promise<void> => {
+    const seq = statusSeqRef.current + 1;
+    statusSeqRef.current = seq;
+    setStatusLoading(true);
+    try {
+      const response = await fetch('/settings/status');
+      if (!response.ok) return;
+      const data = (await response.json()) as unknown;
+      if (seq !== statusSeqRef.current) return;
+      const parsed = parseServerStatus(data);
+      if (parsed) setServerStatus(parsed);
+    } catch {
+      // Keep the previous status when the backend is unreachable.
+    } finally {
+      if (seq === statusSeqRef.current) setStatusLoading(false);
+    }
   }, []);
 
   return {
@@ -1177,8 +1316,16 @@ export function useChat(): ChatController {
     shellNotices,
     notificationsEnabled,
     notificationPermission,
+    notificationPreferences,
     setNotificationsEnabled,
+    updateNotificationPreferences,
+    resetLocalPreferences,
     sendTestNotification,
+    settings,
+    serverStatus,
+    statusLoading,
+    updateSettings,
+    refreshSettingsStatus,
     setModel,
     setThink,
     refreshFiles,

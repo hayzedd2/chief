@@ -236,6 +236,14 @@ export function parseMcpConfig(raw: unknown): McpConfig {
   return { mcpServers };
 }
 
+/** Config file paths that Chief will read, in merge order, without reading them. */
+export function resolveMcpConfigPaths(
+  projectRoot: string,
+  options: McpConfigLoadOptions = {},
+): string[] {
+  return resolveConfigPaths(projectRoot, options).paths;
+}
+
 function resolveConfigPaths(
   projectRoot: string,
   options: McpConfigLoadOptions,
@@ -578,6 +586,14 @@ export class McpManager {
 
   listTools(): readonly ToolDef[] {
     return [...this.registeredTools];
+  }
+
+  /** Namespaced MCP tool names that require approval. */
+  listProtectedToolNames(): string[] {
+    return this.registeredTools
+      .filter((tool) => tool.needsPermission({}))
+      .map((tool) => tool.name)
+      .sort();
   }
 
   getStatuses(): McpServerStatus[] {

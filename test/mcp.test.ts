@@ -263,6 +263,7 @@ describe('McpManager', () => {
     });
     expect(echo.needsPermission({ text: 'hi' })).toBe(false);
     expect(tools[1]!.needsPermission({ value: 'x' })).toBe(true);
+    expect(manager.listProtectedToolNames()).toEqual(['test__set_value']);
     expect(echo.preview({ text: 'hi' })).toContain('MCP server "test" tool "echo"');
   });
 

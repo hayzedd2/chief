@@ -6,7 +6,7 @@ export function projectNameFromPath(projectPath: string): string {
   return parts[parts.length - 1] || trimmed;
 }
 
-const RECENT_PROJECTS_KEY = 'chief.recentProjects';
+export const RECENT_PROJECTS_KEY = 'chief.recentProjects';
 const MAX_RECENT_PROJECTS = 8;
 
 export function loadRecentProjects(): string[] {
@@ -19,6 +19,15 @@ export function loadRecentProjects(): string[] {
     return parsed.filter((item): item is string => typeof item === 'string' && item.length > 0);
   } catch {
     return [];
+  }
+}
+
+export function clearRecentProjects(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(RECENT_PROJECTS_KEY);
+  } catch {
+    // Ignore storage failures (private mode, quota).
   }
 }
 

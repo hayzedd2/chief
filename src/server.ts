@@ -5,12 +5,14 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Ollama } from 'ollama';
 import { Agent, NUM_CTX, type ChatClient } from './agent.js';
+import { parseApprovalEnv } from './approval.js';
 import { createConsoleDebug, debugEnabled, type DebugLog } from './debug.js';
 import { openDatabase, type ChiefDatabase } from './db.js';
 import type { PermissionDecision } from './events.js';
 import {
   createMcpManager,
   McpManager,
+  resolveMcpConfigPaths,
   type McpConfig,
 } from './mcp.js';
 import { PermissionManager } from './permissions.js';
@@ -28,7 +30,18 @@ import {
   parseSessionExportQuery,
 } from './sessionExport.js';
 import { repairAllSessions, repairInterruptedSession } from './sessions.js';
+import {
+  approvalConfigFromSettings,
+  BUILTIN_PROTECTED_TOOLS,
+  mergeStoredSettings,
+  parseSettingsPatch,
+  parseStoredSettings,
+  SETTINGS_KEY,
+  toAppSettings,
+  type AppSettings,
+} from './settings.js';
 import { ShellManager } from './shells.js';
+import { discoverSkills, skillDirectories } from './skills.js';
 import { createToolRegistry } from './tools.js';
 import { TitleQueue } from './titleQueue.js';
 import type { TitleChat } from './titles.js';
@@ -40,6 +53,7 @@ import {
 } from './streamDebug.js';
 
 const DEFAULT_PORT = 8787;
+const APP_VERSION = '0.1.0';
 const MAX_BODY_BYTES = 1_048_576;
 const MAX_SESSION_TITLE_LENGTH = 100;
 const SAVED_PROJECT_KEY = 'activeProject';
@@ -262,8 +276,30 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
     ...(injectedClient ? { client: injectedClient } : {}),
     shells,
   });
-  let currentModel = options?.model?.trim() || defaultAgent.model;
-  let currentThink = options?.think ?? defaultAgent.think;
+  const baseModel = options?.model?.trim() || defaultAgent.model;
+  const baseThink = options?.think ?? defaultAgent.think;
+  let storedSettings = parseStoredSettings(db.getSetting(SETTINGS_KEY));
+  if (db.getSetting(SETTINGS_KEY) === undefined) {
+    const envApproval = parseApprovalEnv(process.env.CHIEF_APPROVAL);
+    if (envApproval.mode === 'background') {
+      storedSettings = { ...storedSettings, permissionMode: 'trust' };
+    } else if (envApproval.mode === 'delegated') {
+      const trustedTools = envApproval.trust.filter((entry) => !/\s/.test(entry));
+      if (trustedTools.length > 0) {
+        storedSettings = {
+          ...storedSettings,
+          allowedTools: [...new Set(trustedTools)].sort(),
+        };
+      }
+    }
+  }
+  let currentModel = storedSettings.defaultModel ?? baseModel;
+  let currentThink = storedSettings.defaultThink ?? baseThink;
+  const settingsResponse = (): AppSettings =>
+    toAppSettings(storedSettings, {
+      defaultModel: baseModel,
+      defaultThink: baseThink,
+    });
   let totalTokens = 0;
   let activeRun: {
     sessionId: string;
@@ -376,6 +412,65 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
           active: activeRun !== null,
           tokens: totalTokens,
           contextSize: NUM_CTX,
+          settings: settingsResponse(),
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/settings') {
+        sendJson(res, 200, settingsResponse());
+        return;
+      }
+
+      if (method === 'PATCH' && pathname === '/settings') {
+        const body = await readJsonBody(req);
+        const parsed = parseSettingsPatch(body);
+        if (!parsed.ok) {
+          sendJson(res, 400, { error: parsed.error });
+          return;
+        }
+        storedSettings = mergeStoredSettings(storedSettings, parsed.patch);
+        if (parsed.patch.defaultModel !== undefined) {
+          currentModel = parsed.patch.defaultModel;
+        }
+        if (parsed.patch.defaultThink !== undefined) {
+          currentThink = parsed.patch.defaultThink;
+        }
+        db.setSetting(SETTINGS_KEY, JSON.stringify(storedSettings));
+        sendJson(res, 200, settingsResponse());
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/settings/status') {
+        const mcp = await mcpReady;
+        const protectedTools = new Set<string>([
+          ...BUILTIN_PROTECTED_TOOLS,
+          ...mcp.listProtectedToolNames(),
+        ]);
+        const skills = discoverSkills(skillDirectories(activeProjectRoot));
+        const mcpConfigPaths =
+          options?.mcpConfig === false
+            ? []
+            : resolveMcpConfigPaths(activeProjectRoot, {
+                ...(options?.mcpConfigPath
+                  ? { configPath: options.mcpConfigPath }
+                  : {}),
+              });
+        sendJson(res, 200, {
+          version: APP_VERSION,
+          projectRoot: activeProjectRoot,
+          dbPath: db.dbPath,
+          logsDir: path.resolve(process.cwd(), 'logs'),
+          mcpConfigPaths,
+          mcpServers: mcp.getStatuses(),
+          mcpWarnings: mcp.getWarnings(),
+          skills: skills.map(({ name, description, path: skillPath }) => ({
+            name,
+            description,
+            path: skillPath,
+          })),
+          skillDirectories: skillDirectories(activeProjectRoot),
+          protectedTools: [...protectedTools].sort(),
         });
         return;
       }
@@ -650,6 +745,7 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
           projectRoot: sessionProjectRoot,
           ...(injectedClient ? { client: injectedClient } : {}),
           permissions,
+          approval: approvalConfigFromSettings(storedSettings),
           shells,
           extraTools: mcp.listTools(),
           mcpServers: mcp

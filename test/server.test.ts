@@ -376,6 +376,130 @@ describe('session API', () => {
     }
   });
 
+  it('persists server settings and exposes them through /settings and /config', async () => {
+    const first = await startServer([]);
+    const defaults = await json(await fetch(`${first.baseUrl}/settings`));
+    expect(defaults).toMatchObject({
+      permissionMode: 'safe',
+      allowedTools: [],
+      defaultThink: false,
+      defaultModel: expect.any(String),
+    });
+
+    const invalid = await fetch(`${first.baseUrl}/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ permissionMode: 'always' }),
+    });
+    expect(invalid.status).toBe(400);
+
+    const updatedResponse = await fetch(`${first.baseUrl}/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        permissionMode: 'ask',
+        allowedTools: ['shell', 'edit_file', 'edit_file'],
+        defaultModel: 'custom-model',
+        defaultThink: true,
+      }),
+    });
+    expect(updatedResponse.status).toBe(200);
+    const updated = await json(updatedResponse);
+    expect(updated).toEqual({
+      permissionMode: 'ask',
+      allowedTools: ['edit_file', 'shell'],
+      defaultModel: 'custom-model',
+      defaultThink: true,
+    });
+
+    const config = await json(await fetch(`${first.baseUrl}/config`));
+    expect(config).toMatchObject({
+      model: 'custom-model',
+      think: true,
+      settings: updated,
+    });
+    await first.close();
+
+    const second = await startServer([]);
+    expect(await json(await fetch(`${second.baseUrl}/settings`))).toEqual(updated);
+    expect(await json(await fetch(`${second.baseUrl}/config`))).toMatchObject({
+      model: 'custom-model',
+      think: true,
+    });
+  });
+
+  it('honors persistently allowed tools in approval decisions', async () => {
+    const writeTurn = (file: string): ScriptItem[] => [
+      { tool_calls: [{ name: 'write_file', arguments: { path: file, content: 'x' } }] },
+      { content: `Wrote ${file}.` },
+    ];
+    const { baseUrl } = await startServer([
+      ...writeTurn('allowed.txt'),
+      ...writeTurn('prompted.txt'),
+    ]);
+
+    const patchSettings = async (allowedTools: string[]) => {
+      const response = await fetch(`${baseUrl}/settings`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ permissionMode: 'ask', allowedTools }),
+      });
+      expect(response.status).toBe(200);
+    };
+
+    await patchSettings(['write_file']);
+    const session = await createSession(baseUrl);
+    const allowedEvents = await postChat(baseUrl, session.id, 'Write allowed.txt');
+    expect(allowedEvents.some((event) => event.type === 'permission_request')).toBe(false);
+    expect(allowedEvents.find((event) => event.type === 'tool_result')).toMatchObject({
+      type: 'tool_result',
+      ok: true,
+    });
+
+    await patchSettings([]);
+    const prompts: string[] = [];
+    const promptedEvents = await postChat(
+      baseUrl,
+      session.id,
+      'Write prompted.txt',
+      async (event) => {
+        if (event.type !== 'permission_request') return;
+        prompts.push(event.id);
+        const response = await fetch(`${baseUrl}/approve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: event.id, decision: 'allow_once' }),
+        });
+        expect(response.status).toBe(200);
+      },
+    );
+    expect(prompts).toHaveLength(1);
+    expect(promptedEvents.some((event) => event.type === 'permission_request')).toBe(true);
+  });
+
+  it('returns MCP, skills, and diagnostics status', async () => {
+    const { baseUrl } = await startServer([], {}, { mcpConfig: false });
+    const response = await fetch(`${baseUrl}/settings/status`);
+    expect(response.status).toBe(200);
+    const status = await json<Record<string, any>>(response);
+    expect(status).toMatchObject({
+      version: '0.1.0',
+      dbPath,
+      protectedTools: expect.arrayContaining([
+        'write_file',
+        'edit_file',
+        'delete_path',
+        'shell',
+      ]),
+    });
+    expect(status.projectRoot).toBe(await realpath(workspace));
+    expect(typeof status.logsDir).toBe('string');
+    expect(Array.isArray(status.mcpConfigPaths)).toBe(true);
+    expect(status.mcpServers).toEqual([]);
+    expect(Array.isArray(status.skills)).toBe(true);
+    expect(status.skillDirectories).toHaveLength(2);
+  });
+
   it('streams assistant deltas over SSE before the model finishes and persists only the final events', async () => {
     const gate = deferred<void>();
     const { baseUrl } = await startServer([

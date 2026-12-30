@@ -1,5 +1,6 @@
 export type ApprovalConfig =
-  | { mode: 'interactive' }
+  | { mode: 'interactive'; trustedTools?: string[] }
+  | { mode: 'strict'; trustedTools?: string[] }
   | { mode: 'background' }
   | { mode: 'delegated'; trust: string[] };
 
@@ -47,6 +48,9 @@ export function createApproval(
       }
       return true;
     }
+
+    if (config.trustedTools?.includes(input.toolName)) return false;
+    if (config.mode === 'strict') return true;
 
     if (input.toolName === 'shell' && input.command && isSafeShellCommand(input.command)) {
       return false;
