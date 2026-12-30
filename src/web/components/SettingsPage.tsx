@@ -40,6 +40,7 @@ interface SettingsPageProps {
   statusLoading: boolean;
   onRefreshStatus: () => Promise<void>;
   connected: boolean;
+  hasRecentProjects: boolean;
   onClearRecentProjects: () => void;
   onResetLocalPreferences: () => void;
 }
@@ -158,6 +159,7 @@ export function SettingsPage({
   statusLoading,
   onRefreshStatus,
   connected,
+  hasRecentProjects,
   onClearRecentProjects,
   onResetLocalPreferences,
 }: SettingsPageProps) {
@@ -661,6 +663,7 @@ export function SettingsPage({
                 variant="secondary"
                 size="sm"
                 onClick={onClearRecentProjects}
+                disabled={!hasRecentProjects}
               >
                 Clear recent projects
               </Button>

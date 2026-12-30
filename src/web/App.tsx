@@ -110,7 +110,6 @@ export default function App() {
 
   useEffect(() => {
     if (!chat.projectRoot) return;
-    setRecentProjects(rememberRecentProject(chat.projectRoot));
     setAttachments([]);
   }, [chat.projectRoot]);
 
@@ -164,6 +163,25 @@ export default function App() {
     chat.resetLocalPreferences();
     clearRecentProjects();
     setRecentProjects([]);
+  }, [chat]);
+
+  const handleSelectProject = useCallback(
+    async (path: string) => {
+      const result = await chat.switchProject(path);
+      if (result.ok && result.projectRoot) {
+        setRecentProjects(rememberRecentProject(result.projectRoot));
+      }
+      return result;
+    },
+    [chat],
+  );
+
+  const handleAddProject = useCallback(async () => {
+    const result = await chat.pickProject();
+    if (result.ok && result.projectRoot) {
+      setRecentProjects(rememberRecentProject(result.projectRoot));
+    }
+    return result;
   }, [chat]);
 
   useEffect(() => {
@@ -252,6 +270,7 @@ export default function App() {
               statusLoading={chat.statusLoading}
               onRefreshStatus={chat.refreshSettingsStatus}
               connected={chat.connected}
+              hasRecentProjects={recentProjects.length > 0}
               onClearRecentProjects={handleClearRecentProjects}
               onResetLocalPreferences={handleResetLocalPreferences}
             />
@@ -437,8 +456,8 @@ export default function App() {
           currentRoot={chat.projectRoot}
           projects={projectOptions}
           onOpenChange={setProjectPickerOpen}
-          onSelect={chat.switchProject}
-          onAddProject={chat.pickProject}
+          onSelect={handleSelectProject}
+          onAddProject={handleAddProject}
         />
       </SidebarProvider>
     </TooltipProvider>

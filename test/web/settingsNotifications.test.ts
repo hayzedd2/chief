@@ -64,6 +64,7 @@ describe('SettingsPage', () => {
           statusLoading: false,
           onRefreshStatus: vi.fn(async () => undefined),
           connected: true,
+          hasRecentProjects: true,
           onClearRecentProjects: vi.fn(),
           onResetLocalPreferences: vi.fn(),
           ...props,
@@ -263,5 +264,17 @@ describe('SettingsPage', () => {
     });
     expect(onClearRecentProjects).toHaveBeenCalledTimes(1);
     expect(onResetLocalPreferences).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables clearing recent projects when there are none', () => {
+    const renderer = render({ hasRecentProjects: false });
+    const button = renderer.root
+      .findAllByType('button')
+      .find((entry) =>
+        entry.children.some(
+          (child) => typeof child === 'string' && child.includes('Clear recent projects'),
+        ),
+      );
+    expect(button?.props.disabled).toBe(true);
   });
 });
