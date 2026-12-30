@@ -216,7 +216,13 @@ export default function App() {
 
         <SidebarInset className="min-h-0 min-w-0 flex-1 overflow-hidden bg-[#141414]">
           {page === 'settings' ? (
-            <SettingsPage onBackToChat={handleBackToChat} />
+            <SettingsPage
+              onBackToChat={handleBackToChat}
+              notificationsEnabled={chat.notificationsEnabled}
+              notificationPermission={chat.notificationPermission}
+              onSetNotificationsEnabled={chat.setNotificationsEnabled}
+              onSendTestNotification={chat.sendTestNotification}
+            />
           ) : (
             <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
               <ResizablePanel

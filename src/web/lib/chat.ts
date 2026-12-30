@@ -1,3 +1,4 @@
+import type { NotificationPermissionState } from './notifications';
 import type { PermissionDecider, ShellInfo, ShellNotice, UiEvent } from './types';
 
 export const DEFAULT_MODEL = 'qwen3.5:4b';
@@ -47,6 +48,10 @@ export interface ChatController {
   shells: ShellInfo[];
   shellsLoaded: boolean;
   shellNotices: ShellNotice[];
+  notificationsEnabled: boolean;
+  notificationPermission: NotificationPermissionState;
+  setNotificationsEnabled(enabled: boolean): Promise<void>;
+  sendTestNotification(): void;
   setModel(model: string): void;
   setThink(think: boolean): void;
   refreshFiles(): Promise<string[]>;
