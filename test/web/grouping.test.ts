@@ -467,6 +467,25 @@ describe('question events', () => {
       options: ['OAuth', 'JWT'],
     });
   });
+
+  it('carries optional descriptions into the question display item', () => {
+    const items = groupEvents([
+      {
+        type: 'question',
+        id: 'q2',
+        question: 'Which approach?',
+        options: ['OAuth', 'JWT'],
+        descriptions: ['Third-party provider', 'Signed tokens'],
+      },
+    ]);
+    expect(items[0]).toEqual({
+      type: 'question',
+      id: 'question-q2',
+      question: 'Which approach?',
+      options: ['OAuth', 'JWT'],
+      descriptions: ['Third-party provider', 'Signed tokens'],
+    });
+  });
 });
 
 describe('out-of-order assistant text and tool events', () => {

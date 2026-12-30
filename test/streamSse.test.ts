@@ -139,6 +139,7 @@ async function startSlowServer(
     uiDir: path.join(root, 'ui'),
     client,
     titleChat,
+    mcpConfig: false,
   });
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);

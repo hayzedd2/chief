@@ -62,7 +62,9 @@ export function toAiTools(
   const allowedNames = onlyNames ? new Set(onlyNames) : null;
   for (const def of registry.list()) {
     if (allowedNames && !allowedNames.has(def.name)) continue;
-    const schema = z.toJSONSchema(def.schema, { io: 'input' }) as Record<string, unknown>;
+    const schema = def.jsonSchema
+      ? (structuredClone(def.jsonSchema) as Record<string, unknown>)
+      : (z.toJSONSchema(def.schema, { io: 'input' }) as Record<string, unknown>);
     delete schema.$schema;
     result[def.name] = tool({
       description: def.description,

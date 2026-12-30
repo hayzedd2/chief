@@ -7,6 +7,7 @@ export interface PromptContext {
   projectContext?: string;
   verificationCommands?: readonly string[];
   skills?: readonly { name: string; description: string }[];
+  mcpServers?: readonly { name: string; description?: string }[];
   plan?: readonly PlanStep[];
 }
 
@@ -73,12 +74,27 @@ export function buildSystemPrompt(context: PromptContext): string {
 - If a tool says "User denied this action.", report that it was not performed.
 - On tool errors, explain briefly and fix if needed.`);
 
+  if (context.mcpServers && context.mcpServers.length > 0) {
+    const servers = context.mcpServers
+      .map(
+        (server) =>
+          `- ${server.name}: ${server.description ?? 'external integration (no description configured)'}`,
+      )
+      .join('\n');
+    sections.push(`# MCP Servers
+External tools are namespaced \`<server>__<tool>\`. Use a server's tools ONLY when the user's request clearly belongs to that server's purpose below. Do NOT call MCP tools for unrelated coding tasks, general conversation, or self-description just because a tool name mentions a profile, note, or other user data.
+${servers}`);
+  }
+
   if (toolNames.includes('ask_user')) {
     sections.push(`# Handling Ambiguity
 When the task is ambiguous or has multiple valid approaches:
 1. Search the code or docs to gather context first.
-2. Use ask_user to let the user choose. Do NOT guess.
-3. Examples: "add auth" -> ask OAuth or JWT; "set up a db" -> ask Postgres or SQLite.
+2. Call ask_user with 2-4 concrete answer options. Write each option as the user's own reply (first person or a direct request, e.g. "I'm working on..." or "Show me..."), never as a question you are asking the user. Include one short description for every option.
+3. Use the ask_user tool instead of writing questions in your assistant reply, and never ask multiple-choice questions only in prose.
+4. Ask one question per ask_user call and wait for the user's answer.
+5. Examples: "add auth" -> ask whether the user wants OAuth or JWT; "set up a db" -> ask Postgres or SQLite.
+6. If the user asks you to ask them questions (for example, "ask me questions about myself"), use ask_user; do not reply with questions in prose.
 
 Specific tasks (with file paths, line numbers, or precise instructions) do not need ask_user. Act directly.`);
   }
@@ -115,6 +131,7 @@ ${lines}`);
   }
 
   sections.push(`# Communication
+- When you need input from the user, call ask_user; do not end your reply with a list of questions.
 - When done, stop calling tools and answer concisely. For simple questions use 1-3 sentences or a bare list; don't restate tool output or annotate obvious files unless asked.
 - Summarize what changed and how you verified it.
 - Report exact commands and outcomes. Never claim a command succeeded unless its tool result says it did.`);

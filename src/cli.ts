@@ -2,18 +2,21 @@
 import { createInterface, type Interface } from 'node:readline/promises';
 import { Agent } from './agent.js';
 import type { AgentEvent, PermissionDecision } from './events.js';
+import { createMcpManager } from './mcp.js';
 import { defaultProjectRoot, validateProjectRootSync } from './project.js';
 
 const HELP = `Chief — a very small local coding agent
 
 Usage:
-  chief [--project <folder>] "your prompt"   Run one prompt and exit
-  chief [--project <folder>]                 Start an interactive session
-  chief --help                               Show this help
+  chief [--project <folder>] [--mcp-config <file>] "your prompt"   Run one prompt and exit
+  chief [--project <folder>] [--mcp-config <file>]                 Start an interactive session
+  chief --help                                                     Show this help
 
 Environment:
-  OLLAMA_MODEL   Model name (default: qwen3.5:4b)
-  CHIEF_THINK    Set to 1/true/on to enable model thinking (default: off)
+  OLLAMA_MODEL       Model name (default: qwen3.5:4b)
+  CHIEF_THINK        Set to 1/true/on to enable model thinking (default: off)
+  CHIEF_MCP_CONFIG   Path to an MCP servers JSON config (optional; otherwise
+                     ~/.chief/mcp.json, .mcp.json, and .chief/mcp.json load)
 
 Files: the agent works in the selected project folder (default: current directory).
 Permissions: answer y (once), a (always for this tool), or n (deny).
@@ -116,9 +119,14 @@ async function runPrompt(agent: Agent, rl: Interface, prompt: string): Promise<b
   return hadError;
 }
 
-function extractProjectArg(args: string[]): { projectRoot?: string; rest: string[] } {
+function extractProjectArg(args: string[]): {
+  projectRoot?: string;
+  mcpConfigPath?: string;
+  rest: string[];
+} {
   const rest: string[] = [];
   let projectRoot: string | undefined;
+  let mcpConfigPath: string | undefined;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index]!;
     if (arg === '--project' || arg === '-p') {
@@ -126,11 +134,16 @@ function extractProjectArg(args: string[]): { projectRoot?: string; rest: string
       index += 1;
     } else if (arg.startsWith('--project=')) {
       projectRoot = arg.slice('--project='.length);
+    } else if (arg === '--mcp-config') {
+      mcpConfigPath = args[index + 1];
+      index += 1;
+    } else if (arg.startsWith('--mcp-config=')) {
+      mcpConfigPath = arg.slice('--mcp-config='.length);
     } else {
       rest.push(arg);
     }
   }
-  return { projectRoot, rest };
+  return { projectRoot, mcpConfigPath, rest };
 }
 
 async function main(): Promise<void> {
@@ -140,10 +153,26 @@ async function main(): Promise<void> {
     return;
   }
 
-  const { projectRoot, rest } = extractProjectArg(rawArgs);
+  const { projectRoot, mcpConfigPath, rest } = extractProjectArg(rawArgs);
   const oneShotPrompt = rest.join(' ').trim();
   const project = validateProjectRootSync(projectRoot || defaultProjectRoot());
-  const agent = new Agent({ projectRoot: project.root });
+  const mcp = await createMcpManager({
+    projectRoot: project.root,
+    ...(mcpConfigPath ? { configPath: mcpConfigPath } : {}),
+    onWarning: (message) => console.error(`[mcp] ${message}`),
+  });
+  const agent = new Agent({
+    projectRoot: project.root,
+    extraTools: mcp.listTools(),
+    mcpServers: mcp
+      .getStatuses()
+      .filter((status) => status.connected)
+      .map((status) => ({
+        name: status.name,
+        ...(status.description ? { description: status.description } : {}),
+        ...(status.keywords ? { keywords: status.keywords } : {}),
+      })),
+  });
   const rl = createInterface({ input: process.stdin, output: process.stdout });
 
   try {
@@ -154,6 +183,11 @@ async function main(): Promise<void> {
     }
 
     console.log(`Chief interactive session (model: ${agent.model})`);
+    for (const status of mcp.getStatuses()) {
+      if (status.connected) {
+        console.log(`MCP: ${status.name} connected (${status.tools} tools)`);
+      }
+    }
     console.log('Type a prompt, or /exit to quit.');
     while (true) {
       let input: string;
@@ -168,6 +202,7 @@ async function main(): Promise<void> {
     }
   } finally {
     rl.close();
+    await mcp.close();
   }
 }
 

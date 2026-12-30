@@ -115,6 +115,7 @@ export interface QuestionDisplayItem {
   id: string;
   question: string;
   options: string[];
+  descriptions?: string[];
 }
 
 export interface ErrorDisplayItem {

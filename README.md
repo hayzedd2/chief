@@ -94,6 +94,40 @@ npm start            # serves the API and built UI on http://127.0.0.1:8787
 
 The UI checks shell status every 2 seconds only while a shell is running, and refreshes immediately when shell tools finish or change state. When the server shuts down (`SIGINT` or `SIGTERM`), it stops all running shells.
 
+## MCP servers
+
+Chief can run Model Context Protocol servers over **stdio**, **Streamable HTTP**, or **SSE** and expose their tools to the agent. Configure them with the standard `mcpServers` JSON shape:
+
+```json
+{
+  "mcpServers": {
+    "docket": {
+      "description": "Job, scholarship, and Masters application tracking. Use only for Docket profile, application, deadline, document, eligibility, and event requests.",
+      "keywords": ["docket", "profile", "opportunity", "job", "scholarship", "program", "application", "deadline", "document", "referee", "eligibility", "submission"],
+      "command": "node",
+      "args": ["/absolute/path/to/docket/dist/index.js"],
+      "env": {
+        "DOCKET_DB_PATH": "/absolute/path/to/docket-data/docket.db",
+        "DOCKET_TZ": "Africa/Lagos"
+      }
+    }
+  }
+}
+```
+
+By default Chief loads these files if present (later files override servers with the same name):
+
+1. `~/.chief/mcp.json`
+2. `<project>/.mcp.json`
+3. `<project>/.chief/mcp.json`
+
+Set `CHIEF_MCP_CONFIG=/path/to/mcp.json` or pass `chief --mcp-config /path/to/mcp.json` to load a single explicit config instead. Remote servers use `"url": "https://..."` with optional `"headers"`; the default remote transport is Streamable HTTP, or set `"type": "sse"` for SSE. Stdio servers also accept `"cwd"` and `"timeoutMs"`; set `"enabled": false` to disable one without removing it.
+
+- MCP tools are namespaced `<server>__<tool>` — for example, Docket's `next_deadlines` becomes `docket__next_deadlines`. Set a server `"description"` (and optionally `"keywords"`) in its config so Chief only offers that server's tools on turns whose prompt matches its domain. Without description/keywords, its tools are always available.
+- Tools with `readOnlyHint: true` run without a prompt; all other MCP tools go through Chief's normal permission flow (CLI prompt or web approval card, with allow-always support).
+- Tool descriptions and input JSON Schemas are read from each server's `tools/list` response and sent to the model unchanged.
+- MCP processes start with Chief and close on shutdown. Connection failures are reported on stderr and do not prevent Chief's built-in tools from working. Config changes take effect after restarting Chief.
+
 ## How the shell tools work
 
 The `shell` tool runs commands with `/bin/sh -c` from the project folder. It is **not** OS-sandboxed, so commands can access things outside the project — only run Chief in folders and with commands you trust.
@@ -221,6 +255,7 @@ src/
   cli.ts          terminal interface
   db.ts           SQLite storage for sessions, messages, events, settings
   events.ts       shared event types used by the agent and UI
+  mcp.ts          MCP config loading and stdio/HTTP/SSE client tools
   permissions.ts  allow once / always / deny handling
   project.ts      folder validation and file listing
   server.ts       HTTP/SSE API and static UI server

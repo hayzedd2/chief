@@ -27,6 +27,7 @@ interface TranscriptProps {
   shellsLoaded: boolean;
   onStopShell: (id: string) => Promise<void>;
   onDecision: PermissionDecider;
+  onAnswer: (text: string) => Promise<boolean>;
 }
 
 function itemSpacing(type: DisplayItem['type']): string {
@@ -41,6 +42,7 @@ export function Transcript({
   shellsLoaded,
   onStopShell,
   onDecision,
+  onAnswer,
 }: TranscriptProps) {
   noteStreamDebugRender('Transcript');
   return (
@@ -82,12 +84,23 @@ export function Transcript({
                 <PlanCard steps={item.steps} />
               </div>
             );
-          case 'question':
+          case 'question': {
+            const answered = items
+              .slice(index + 1)
+              .some((later) => later.type === 'user');
             return (
               <div key={item.id} className={wrapperClass}>
-                <QuestionCard question={item.question} options={item.options} />
+                <QuestionCard
+                  question={item.question}
+                  options={item.options}
+                  descriptions={item.descriptions}
+                  answered={answered}
+                  active={active}
+                  onAnswer={onAnswer}
+                />
               </div>
             );
+          }
           case 'toolGroup':
             return (
               <div key={item.id} className={wrapperClass}>

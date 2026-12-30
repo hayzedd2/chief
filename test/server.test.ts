@@ -1,11 +1,13 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ChatRequest, ChatResponse, ToolCall } from 'ollama';
 import type { ChatClient, ChatStream } from '../src/agent.js';
 import { openDatabase } from '../src/db.js';
 import { INTERRUPTED_TOOL_OUTPUT, type UiEvent } from '../src/events.js';
+import type { McpConfig } from '../src/mcp.js';
 import type { NativeFolderPickResult } from '../src/project.js';
 import { createChiefServer } from '../src/server.js';
 import {
@@ -189,6 +191,7 @@ async function startServer(
     useSavedProject?: boolean;
     pickFolder?: () => Promise<NativeFolderPickResult>;
     titleChat?: TitleChat;
+    mcpConfig?: McpConfig | false;
   } = {},
 ): Promise<TestServer> {
   const client = new ScriptedClient(script, options);
@@ -196,6 +199,7 @@ async function startServer(
     ...(serverOptions.useSavedProject ? {} : { projectRoot: workspace }),
     ...(serverOptions.pickFolder ? { pickFolder: serverOptions.pickFolder } : {}),
     ...(serverOptions.titleChat ? { titleChat: serverOptions.titleChat } : {}),
+    mcpConfig: serverOptions.mcpConfig ?? false,
     uiDir: path.join(root, 'ui'),
     dbPath,
     client,
@@ -212,6 +216,7 @@ async function startServer(
   const close = async () => {
     if (closed) return;
     closed = true;
+    await server.disposeMcp().catch(() => undefined);
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
       server.closeAllConnections();
@@ -1785,6 +1790,104 @@ describe('session API', () => {
       const after = await fetch(`${baseUrl}/sessions/${session.id}/export`);
       expect(after.status).toBe(200);
       expect(await after.text()).toContain('## Assistant\n\nFinished.');
+    } finally {
+      await close();
+    }
+  });
+
+  it('exposes MCP tools to runs, auto-allows read-only tools, and prompts for writes', async () => {
+    const fixture = fileURLToPath(
+      new URL('./fixtures/mcp-test-server.mjs', import.meta.url),
+    );
+    const titleChat: TitleChat = async () => titleResponse('MCP chat');
+    const { baseUrl, client, close } = await startServer(
+      [
+        { content: 'Just chatting.' },
+        { tool_calls: [{ name: 'test__echo', arguments: { text: 'hello', loud: true } }] },
+        { content: 'Echoed HELLO.' },
+        { tool_calls: [{ name: 'test__set_value', arguments: { value: 'saved' } }] },
+        { content: 'Stored it.' },
+      ],
+      {},
+      {
+        titleChat,
+        mcpConfig: {
+          mcpServers: {
+            test: {
+              transport: 'stdio',
+              command: process.execPath,
+              args: [fixture],
+              description: 'Echo test integration.',
+              keywords: ['echo', 'value'],
+            },
+          },
+        },
+      },
+    );
+    try {
+      const session = await createSession(baseUrl);
+      const unrelatedEvents = await postChat(baseUrl, session.id, 'Hello there');
+      expect(unrelatedEvents.find((event) => event.type === 'assistant_text')).toMatchObject({
+        text: 'Just chatting.',
+      });
+      expect(
+        client.requests[0]!.tools?.some((tool) => tool.function.name === 'test__echo'),
+      ).toBe(false);
+      expect(client.requests[0]!.messages?.[0]?.content).not.toContain('test__echo');
+      expect(client.requests[0]!.messages?.[0]?.content).not.toContain('# MCP Servers');
+
+      const readEvents = await postChat(baseUrl, session.id, 'Echo hello');
+      expect(readEvents.some((event) => event.type === 'permission_request')).toBe(
+        false,
+      );
+      expect(readEvents.find((event) => event.type === 'tool_start')).toMatchObject({
+        type: 'tool_start',
+        name: 'test__echo',
+        args: { text: 'hello', loud: true },
+      });
+      expect(readEvents.find((event) => event.type === 'tool_result')).toMatchObject({
+        type: 'tool_result',
+        ok: true,
+        output: 'HELLO',
+      });
+
+      const echoRequest = client.requests[1]!;
+      const echoTool = echoRequest.tools?.find(
+        (tool) => tool.function.name === 'test__echo',
+      );
+      expect(echoTool?.function.parameters).toMatchObject({
+        type: 'object',
+        properties: {
+          text: { type: 'string' },
+          loud: { type: 'boolean' },
+        },
+        required: ['text'],
+        additionalProperties: false,
+      });
+      expect(echoRequest.messages?.[0]?.content).toContain('test__echo');
+      expect(echoRequest.messages?.[0]?.content).toContain('# MCP Servers');
+
+      const writeEvents: UiEvent[] = [];
+      await postChat(baseUrl, session.id, 'Store a value', async (event) => {
+        writeEvents.push(event);
+        if (event.type !== 'permission_request') return;
+        expect(event.name).toBe('test__set_value');
+        expect(event.preview).toContain('MCP server "test" tool "set_value"');
+        const approved = await fetch(`${baseUrl}/approve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: event.id, decision: 'allow_once' }),
+        });
+        expect(approved.status).toBe(200);
+      });
+      expect(writeEvents.find((event) => event.type === 'permission_request')).toMatchObject({
+        name: 'test__set_value',
+      });
+      expect(writeEvents.find((event) => event.type === 'tool_result')).toMatchObject({
+        type: 'tool_result',
+        ok: true,
+        output: '{"stored":"saved"}',
+      });
     } finally {
       await close();
     }

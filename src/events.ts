@@ -22,6 +22,8 @@ export interface QuestionEvent {
   id: string;
   question: string;
   options: string[];
+  /** Optional descriptions aligned by index with `options`. */
+  descriptions?: string[];
 }
 
 export interface UserMessageEvent {

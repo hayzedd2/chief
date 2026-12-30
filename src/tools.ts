@@ -50,6 +50,10 @@ export interface ToolDef<Args = any> {
   name: string;
   description: string;
   schema: z.ZodType<Args>;
+  /** Optional model-facing JSON Schema; defaults to converting `schema`. */
+  jsonSchema?: Record<string, unknown>;
+  /** Marks a tool as belonging to an external MCP server for per-turn routing. */
+  mcp?: { server: string };
   /** A valid call shown to the model when argument validation fails. */
   example: string;
   needsPermission(args: Args): boolean;
@@ -519,14 +523,29 @@ export function createToolRegistry(
     name: z.string().min(1).describe('Skill name from # Skills.'),
   });
 
-  const askUserSchema = z.object({
-    question: z.string().min(1).describe('Clear question for the user.'),
-    options: z
-      .array(z.string().min(1))
-      .min(2)
-      .max(4)
-      .describe('2-4 concrete options.'),
-  });
+  const askUserSchema = z
+    .object({
+      question: z.string().min(1).describe('Clear question addressed to the user.'),
+      options: z
+        .array(z.string().min(1))
+        .min(2)
+        .max(4)
+        .describe(
+          "2-4 concrete answer choices written as the user's own reply (first person or direct request to the assistant), never as questions addressed back to the user.",
+        ),
+      descriptions: z
+        .array(z.string().min(1))
+        .min(2)
+        .max(4)
+        .describe('Required short descriptions aligned with options by index.'),
+    })
+    .refine(
+      (value) => value.descriptions.length === value.options.length,
+      {
+        message: 'descriptions must have the same number of items as options.',
+        path: ['descriptions'],
+      },
+    );
 
   const taskSchema = z.object({
     description: z
@@ -920,22 +939,28 @@ EXAMPLES:
     },
     {
       name: 'ask_user',
-      description: `Ask the user a multiple-choice question and return it formatted.
+      description: `Ask the user a multiple-choice question and return it formatted. Always call this tool instead of writing questions in assistant prose.
 
 WHEN TO USE: scoping ambiguous tasks, choosing between approaches, resolving a missing detail before acting.
 WHEN NOT TO USE: you have enough context; specific tasks with paths/lines/precise instructions.
 DO NOT USE FOR: rhetorical questions, progress updates, or permission requests.
 
-USAGE: one clear question; 2-4 concrete options. Returns "(Awaiting user response.)"; stop after asking and let the user reply next turn.
+USAGE: one clear question addressed to the user; 2-4 options written as the user's own answer/reply (first person or direct request, e.g. "I'm working on...", "Show me..."), NEVER as questions from you to the user; REQUIRED descriptions array with one short explanation per option.
+Returns "(Awaiting user response.)"; stop after asking and let the user reply next turn.
 EXAMPLES:
-- ask_user({"question":"Which auth approach?","options":["OAuth","JWT","Session cookies"]})`,
+- ask_user({"question":"How would you like to get started?","options":["I'm working on a specific task","Show me the project structure","I want a codebase overview","Just explore the project"],"descriptions":["Tell me what you're building so I can help with that task.","List the folders and key files in this project.","Walk through the main entry points and architecture.","Look around and summarize what is here."]})`,
       schema: askUserSchema,
       example:
-        'ask_user({"question":"Which approach should I use?","options":["Option A","Option B"]})',
+        'ask_user({"question":"How would you like to get started?","options":["I\'m working on a specific task","Show me the project structure"],"descriptions":["Tell me what you are building.","List the project folders and key files."]})',
       needsPermission: () => false,
       preview: () => '',
       run: async (args: z.infer<typeof askUserSchema>): Promise<ToolOutcome> => {
-        const formatted = args.options.map((option, index) => `${index + 1}. ${option}`).join('\n');
+        const formatted = args.options
+          .map((option, index) => {
+            const description = args.descriptions?.[index];
+            return `${index + 1}. ${option}${description ? ` — ${description}` : ''}`;
+          })
+          .join('\n');
         return ok(`Asked: "${args.question}"\nOptions:\n${formatted}\n\n(Awaiting user response.)`);
       },
     },
@@ -1534,7 +1559,9 @@ EXAMPLES:
     },
     toOllamaTools: () =>
       tools.map((tool) => {
-        const json = z.toJSONSchema(tool.schema, { io: 'input' }) as Record<string, unknown>;
+        const json = tool.jsonSchema
+          ? (structuredClone(tool.jsonSchema) as Record<string, unknown>)
+          : (z.toJSONSchema(tool.schema, { io: 'input' }) as Record<string, unknown>);
         delete json.$schema;
         return {
           type: 'function',

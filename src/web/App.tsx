@@ -337,6 +337,7 @@ export default function App() {
                               shellsLoaded={chat.shellsLoaded}
                               onStopShell={chat.stopShell}
                               onDecision={chat.decide}
+                              onAnswer={chat.send}
                             />
                           </div>
                         </div>

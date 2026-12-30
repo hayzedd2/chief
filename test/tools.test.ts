@@ -1222,29 +1222,52 @@ describe('argument validation', () => {
 });
 
 describe('ask_user', () => {
-  it('formats a question with numbered options and awaits a response', async () => {
+  it('formats a question with numbered options, descriptions, and awaits a response', async () => {
     const result = await tools.execute('ask_user', {
-      question: 'Which approach should I use?',
-      options: ['Options A', 'Option B'],
+      question: 'How would you like to get started?',
+      options: ["I'm working on a specific task", 'Show me the project structure'],
+      descriptions: ['Tell me what you are building.', 'List folders and key files.'],
     });
     expect(result).toEqual({
       ok: true,
       output:
-        'Asked: "Which approach should I use?"\nOptions:\n1. Options A\n2. Option B\n\n(Awaiting user response.)',
+        'Asked: "How would you like to get started?"\nOptions:\n1. I\'m working on a specific task — Tell me what you are building.\n2. Show me the project structure — List folders and key files.\n\n(Awaiting user response.)',
     });
   });
 
-  it('requires two to four non-empty options', async () => {
-    const tooFew = await tools.execute('ask_user', { question: 'Which?', options: ['Only one'] });
+  it('requires two to four non-empty options and matching descriptions', async () => {
+    const tooFew = await tools.execute('ask_user', {
+      question: 'Which?',
+      options: ['Only one'],
+      descriptions: ['Description'],
+    });
     expect(tooFew.ok).toBe(false);
     expect(tooFew.output).toContain('Invalid arguments for ask_user');
 
     const tooMany = await tools.execute('ask_user', {
       question: 'Which?',
       options: ['1', '2', '3', '4', '5'],
+      descriptions: ['a', 'b', 'c', 'd', 'e'],
     });
     expect(tooMany.ok).toBe(false);
     expect(tooMany.output).toContain('Invalid arguments for ask_user');
+
+    const missingDescriptions = await tools.execute('ask_user', {
+      question: 'Which?',
+      options: ['A', 'B'],
+    });
+    expect(missingDescriptions.ok).toBe(false);
+    expect(missingDescriptions.output).toContain('Invalid arguments for ask_user');
+
+    const mismatched = await tools.execute('ask_user', {
+      question: 'Which?',
+      options: ['A', 'B', 'C'],
+      descriptions: ['Only one description', 'Only two'],
+    });
+    expect(mismatched.ok).toBe(false);
+    expect(mismatched.output).toContain(
+      'descriptions must have the same number of items as options',
+    );
   });
 });
 

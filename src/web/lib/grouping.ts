@@ -159,6 +159,7 @@ export function groupEvents(events: readonly UiEvent[]): DisplayItem[] {
           id: `question-${event.id}`,
           question: event.question,
           options: event.options,
+          ...(event.descriptions ? { descriptions: event.descriptions } : {}),
         };
         items.push(item);
         break;

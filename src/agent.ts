@@ -1,6 +1,6 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import * as path from 'node:path';
-import { ToolLoopAgent, isStepCount, type ModelMessage } from 'ai';
+import { ToolLoopAgent, experimental_createSteering, isStepCount, type ModelMessage } from 'ai';
 import type {
   AgentEvent,
   PermissionDecisionEvent,
@@ -36,7 +36,8 @@ import {
   type ChatClient,
 } from './model.js';
 import { storedMessagesToModelMessages } from './messageStore.js';
-import { createToolRegistry, type ToolRegistry } from './tools.js';
+import { createToolRegistry, type ToolDef, type ToolRegistry } from './tools.js';
+import { promptMatchesMcpKeywords } from './mcp.js';
 
 export { buildSystemPrompt, type PromptContext } from './system.js';
 export {
@@ -51,6 +52,26 @@ export {
 export { DENIED_MESSAGE };
 
 export const MAX_ITERATIONS = 50;
+/** Maximum consecutive automatic nudges when the model stops on narration only. */
+export const MAX_INCOMPLETE_CONTINUATIONS = 3;
+export const INCOMPLETE_CONTINUATION_PROMPT =
+  'You stopped mid-task after announcing what you would do next, without calling a tool. Continue now by calling the needed tool(s), or give a complete final answer if the task is truly finished. Do not stop on a narration or a trailing colon again.';
+
+/**
+ * Detect a text-only assistant response that announces an intended next
+ * action (e.g. "Let me read the file:") instead of completing it. Small local
+ * models sometimes end their turn on such narration with finish_reason=stop.
+ */
+export function looksLikeIncompleteNarration(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > 240 || trimmed.includes('\n')) return false;
+  if (trimmed.endsWith(':')) return true;
+  if (trimmed.endsWith('...') || trimmed.endsWith('…')) return true;
+  if (/[.!?]\s/.test(trimmed)) return false;
+  return /^(?:now\s+)?(?:let me(?!\s+know\b)|i(?:'ll| will| need to| am going to|'m going to)|next,?\s+(?:let me|i(?:'ll| will)))\b[^\n]*[.!]$/i.test(
+    trimmed,
+  );
+}
 
 export function sharedModelOptions(temperature = TEMPERATURE) {
   return { num_ctx: NUM_CTX, temperature };
@@ -102,6 +123,10 @@ export interface AgentOptions {
   shells?: ShellManager;
   approval?: ApprovalConfig;
   events?: EventBus;
+  /** Additional tools (for example MCP tools) registered for this agent. */
+  extraTools?: readonly ToolDef[];
+  /** Connected MCP servers, used to describe their domains in the system prompt. */
+  mcpServers?: readonly { name: string; description?: string; keywords?: readonly string[] }[];
 }
 
 /** CHIEF_THINK is off unless explicitly set to a truthy value. */
@@ -200,6 +225,11 @@ export class Agent {
   readonly skills: ReturnType<typeof discoverSkills>;
   readonly approval: ApprovalConfig;
   readonly events: EventBus;
+  readonly mcpServers: readonly {
+    name: string;
+    description?: string;
+    keywords?: readonly string[];
+  }[];
 
   private readonly client?: ChatClient;
 
@@ -214,9 +244,13 @@ export class Agent {
       ...(options.shells ? { shells: options.shells } : {}),
       skills: this.skills,
     });
+    for (const tool of options.extraTools ?? []) {
+      this.tools.register(tool);
+    }
     this.permissions = options.permissions ?? new PermissionManager();
     this.approval = options.approval ?? parseApprovalEnv(process.env.CHIEF_APPROVAL);
     this.events = options.events ?? createEventBus();
+    this.mcpServers = options.mcpServers ?? [];
     this.client = options.client;
 
     const logDir = path.resolve(options.logDir ?? path.join(process.cwd(), 'logs'));
@@ -238,6 +272,31 @@ export class Agent {
     const displayPrompt = runOptions.displayPrompt ?? prompt;
     let hadStoredMessages = false;
 
+    // MCP tools are only offered for turns that clearly match the server's
+    // configured/derived domain keywords. Without keywords the server is
+    // treated as always relevant (backward-compatible for minimal configs).
+    const activeMcpServers = new Set<string>();
+    for (const server of this.mcpServers) {
+      if (
+        !server.keywords ||
+        server.keywords.length === 0 ||
+        promptMatchesMcpKeywords(displayPrompt, server.keywords)
+      ) {
+        activeMcpServers.add(server.name);
+      }
+    }
+    const activeToolNames = new Set<string>();
+    for (const name of this.tools.names()) {
+      const definition = this.tools.get(name);
+      if (!definition?.mcp || activeMcpServers.has(definition.mcp.server)) {
+        activeToolNames.add(name);
+      }
+    }
+    const activeToolNameList = [...activeToolNames];
+    const activeMcpServerContext = this.mcpServers.filter((server) =>
+      activeMcpServers.has(server.name),
+    );
+
     const [verificationCommands, projectContext, gitBranch] = await Promise.all([
       discoverVerificationCommands(this.projectRoot).catch(() => []),
       readProjectContext(this.projectRoot).catch(() => undefined),
@@ -251,7 +310,10 @@ export class Agent {
         ...(projectContext ? { projectContext } : {}),
         ...(currentPlan ? { plan: currentPlan } : {}),
         verificationCommands,
-        toolNames: this.tools.names(),
+        toolNames: activeToolNameList,
+        ...(activeMcpServerContext.length > 0
+          ? { mcpServers: activeMcpServerContext }
+          : {}),
         skills: this.skills.map((skill) => ({
           name: skill.name,
           description: skill.description,
@@ -306,7 +368,9 @@ export class Agent {
     const think = runOptions.think ?? this.think;
     const signal = runOptions.signal;
     const toolsDisabledByUser = explicitlyWithoutTools(prompt);
-    const availableTools = this.tools.toOllamaTools();
+    const availableTools = this.tools
+      .toOllamaTools()
+      .filter((tool) => activeToolNames.has(tool.function.name ?? ''));
     const toolSchemaTokens = availableTools.length ? estimateTokens(availableTools) : 0;
 
     const queue = new EventQueue<AgentEvent>();
@@ -434,7 +498,9 @@ export class Agent {
     };
     runtime.runSubagent = runSubagent;
 
-    const aiTools = toolsDisabledByUser ? {} : toAiTools(this.tools, runtime);
+    const aiTools = toolsDisabledByUser
+      ? {}
+      : toAiTools(this.tools, runtime, activeToolNameList);
     const languageModel = createLanguageModel({
       model,
       ...(this.client ? { client: this.client } : {}),
@@ -457,6 +523,7 @@ export class Agent {
       let streamError: unknown;
       let stoppedBy: string | undefined;
       let lastFinishReason: string | undefined;
+      let consecutiveContinuations = 0;
       let pendingCall:
         | {
             usage: {
@@ -518,6 +585,7 @@ export class Agent {
       };
 
       try {
+        const steering = experimental_createSteering();
         const agent = new ToolLoopAgent({
           id: 'chief',
           model: languageModel,
@@ -599,8 +667,25 @@ export class Agent {
               finishReason: event.finishReason,
             };
           },
-          onStepEnd: () => {
-            // Step persistence, logging, and usage are finalized on the stream's finish-step part.
+          onStepEnd: (step) => {
+            if (step.toolCalls.length > 0) {
+              consecutiveContinuations = 0;
+              return;
+            }
+            if (
+              consecutiveContinuations < MAX_INCOMPLETE_CONTINUATIONS &&
+              step.finishReason === 'stop' &&
+              looksLikeIncompleteNarration(step.text) &&
+              !combinedSignal.aborted
+            ) {
+              consecutiveContinuations += 1;
+              runOptions.debug?.('model.continue', {
+                iteration: step.stepNumber + 1,
+                continuation: consecutiveContinuations,
+                text: step.text,
+              });
+              void steering.steer(INCOMPLETE_CONTINUATION_PROMPT);
+            }
           },
           onStepError: (event) => {
             streamError = event.error;
@@ -610,6 +695,7 @@ export class Agent {
         const result = await agent.stream({
           messages,
           abortSignal: combinedSignal,
+          experimental_steering: steering,
         });
 
         for await (const part of result.stream) {
@@ -772,11 +858,19 @@ export class Agent {
                   Array.isArray(options) &&
                   options.every((option) => typeof option === 'string')
                 ) {
+                  const descriptions = call.args.descriptions;
+                  const validDescriptions =
+                    Array.isArray(descriptions) &&
+                    descriptions.length === options.length &&
+                    descriptions.every((description) => typeof description === 'string')
+                      ? (descriptions as string[])
+                      : undefined;
                   questionEvent = {
                     type: 'question',
                     id,
                     question,
                     options: options as string[],
+                    ...(validDescriptions ? { descriptions: validDescriptions } : {}),
                   };
                 }
               }

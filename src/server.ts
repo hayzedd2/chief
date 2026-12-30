@@ -8,6 +8,11 @@ import { Agent, NUM_CTX, type ChatClient } from './agent.js';
 import { createConsoleDebug, debugEnabled, type DebugLog } from './debug.js';
 import { openDatabase, type ChiefDatabase } from './db.js';
 import type { PermissionDecision } from './events.js';
+import {
+  createMcpManager,
+  McpManager,
+  type McpConfig,
+} from './mcp.js';
 import { PermissionManager } from './permissions.js';
 import {
   defaultProjectRoot,
@@ -42,6 +47,8 @@ const SAVED_PROJECT_KEY = 'activeProject';
 export type ChiefServer = http.Server & {
   /** Stop all managed shells (used by signal handlers and tests). */
   disposeShells: () => Promise<void>;
+  /** Close MCP server connections owned by this server. */
+  disposeMcp: () => Promise<void>;
 };
 
 export interface ChiefServerOptions {
@@ -58,6 +65,12 @@ export interface ChiefServerOptions {
   think?: boolean;
   /** Inject a folder picker for tests; defaults to the native macOS chooser. */
   pickFolder?: () => Promise<NativeFolderPickResult>;
+  /** Inject MCP config; false disables config-file discovery. */
+  mcpConfig?: McpConfig | false;
+  /** Explicit MCP config file path (overrides discovery). */
+  mcpConfigPath?: string;
+  /** Pre-created MCP manager; caller owns and closes it. */
+  mcpManager?: McpManager;
 }
 
 const MIME_TYPES: Record<string, string> = {
@@ -277,6 +290,26 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
     isRunActive: () => activeRun !== null,
   });
   titleQueue.resume();
+
+  let mcpManager = options?.mcpManager;
+  const ownsMcpManager = !options?.mcpManager;
+  const mcpReady: Promise<McpManager> = mcpManager
+    ? Promise.resolve(mcpManager)
+    : (options?.mcpConfig === false
+        ? Promise.resolve(new McpManager())
+        : createMcpManager({
+            projectRoot: activeProjectRoot,
+            ...(options?.mcpConfigPath ? { configPath: options.mcpConfigPath } : {}),
+            ...(options?.mcpConfig ? { config: options.mcpConfig } : {}),
+            onWarning: (message) => {
+              debug?.('mcp.warning', { message });
+              console.error(`[mcp] ${message}`);
+            },
+          })
+      ).then((manager) => {
+        mcpManager = manager;
+        return manager;
+      });
 
   // "Always allow" is session-scoped and only lives in memory. Reopening a
   // session via GET /sessions/:id clears it so the next run prompts again.
@@ -606,6 +639,11 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
           : [];
 
         const sessionProjectRoot = session.project_root || activeProjectRoot;
+        const mcp = await mcpReady;
+        if (activeRun) {
+          sendJson(res, 409, { error: 'A run is already in progress.' });
+          return;
+        }
         const controller = new AbortController();
         const permissions = getSessionPermissions(sessionId);
         const runAgent = new Agent({
@@ -613,6 +651,15 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
           ...(injectedClient ? { client: injectedClient } : {}),
           permissions,
           shells,
+          extraTools: mcp.listTools(),
+          mcpServers: mcp
+            .getStatuses()
+            .filter((status) => status.connected)
+            .map((status) => ({
+              name: status.name,
+              ...(status.description ? { description: status.description } : {}),
+              ...(status.keywords ? { keywords: status.keywords } : {}),
+            })),
         });
         const releaseRun = () => {
           if (activeRun?.controller === controller) {
@@ -921,8 +968,16 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
   }) as ChiefServer;
 
   server.disposeShells = () => shells.dispose();
+  server.disposeMcp = async () => {
+    if (!ownsMcpManager) return;
+    const manager = await mcpReady;
+    await manager.close();
+  };
 
   server.on('close', () => titleQueue.close());
+  server.on('close', () => {
+    void server.disposeMcp();
+  });
 
   if (ownsDatabase) {
     server.on('close', () => {
@@ -955,7 +1010,7 @@ function start(): void {
     if (closing) return;
     closing = true;
     const force = setTimeout(() => process.exit(0), 2500);
-    void server.disposeShells().finally(() => {
+    void Promise.all([server.disposeShells(), server.disposeMcp()]).finally(() => {
       server.close(() => {
         clearTimeout(force);
         process.exit(0);

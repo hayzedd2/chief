@@ -48,6 +48,24 @@ describe('buildSystemPrompt', () => {
     expect(prompt).toContain('# Communication');
   });
 
+  it('includes MCP server domains and restrict their use in the prompt', () => {
+    const prompt = buildSystemPrompt({
+      workingDirectory: '/project/app',
+      toolNames: ['read_file', 'ask_user', 'docket__get_profile'],
+      mcpServers: [
+        { name: 'docket', description: 'Job and scholarship application tracking.' },
+        { name: 'misc' },
+      ],
+    });
+    expect(prompt).toContain('# MCP Servers');
+    expect(prompt).toContain(
+      '- docket: Job and scholarship application tracking.',
+    );
+    expect(prompt).toContain('- misc: external integration (no description configured)');
+    expect(prompt).toContain("Use a server's tools ONLY when the user's request clearly belongs");
+    expect(prompt).toContain('never ask multiple-choice questions only in prose');
+  });
+
   it('omits optional sections when runtime context is absent', () => {
     const prompt = buildSystemPrompt({ workingDirectory: '/project/app', toolNames: ['read_file'] });
     expect(prompt).not.toContain('Current branch:');

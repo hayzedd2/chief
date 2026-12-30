@@ -6,11 +6,14 @@ import type { ChatRequest, ChatResponse, Message, ToolCall } from 'ollama';
 import {
   Agent,
   DENIED_MESSAGE,
+  INCOMPLETE_CONTINUATION_PROMPT,
   KEEP_ALIVE,
+  MAX_INCOMPLETE_CONTINUATIONS,
   MAX_ITERATIONS,
   NUM_CTX,
   TEMPERATURE,
   buildSystemPrompt,
+  looksLikeIncompleteNarration,
   readThinkFlag,
   type AgentOptions,
   type ChatClient,
@@ -391,13 +394,17 @@ describe('Agent tool loop', () => {
     ]);
   });
 
-  it('emits a visible question event from ask_user', async () => {
+  it('emits a visible question event from ask_user, including descriptions', async () => {
     const { agent } = makeAgent([
       {
         tool_calls: [
           {
             name: 'ask_user',
-            arguments: { question: 'Which approach?', options: ['OAuth', 'JWT'] },
+            arguments: {
+              question: 'Which approach?',
+              options: ["I'll use OAuth", "I'll use JWT"],
+              descriptions: ['Third-party sign-in provider', 'Signed tokens'],
+            },
           },
         ],
       },
@@ -416,7 +423,8 @@ describe('Agent tool loop', () => {
       type: 'question',
       id: expect.stringMatching(/^call_/),
       question: 'Which approach?',
-      options: ['OAuth', 'JWT'],
+      options: ["I'll use OAuth", "I'll use JWT"],
+      descriptions: ['Third-party sign-in provider', 'Signed tokens'],
     });
   });
 
@@ -745,6 +753,54 @@ describe('Agent guards and session log', () => {
     expect(context).toContain(thirdContent);
     const sizes = client.requests.map((request) => JSON.stringify(request.messages).length);
     expect(sizes[3]!).toBeLessThan(sizes[2]! + 4_000);
+  });
+
+  it('continues automatically when the model stops on unfinished narration', async () => {
+    const { agent, client } = makeAgent([
+      { content: 'Let me read the file first:', thinking: 'I should inspect hello.ts.' },
+      { tool_calls: [{ name: 'read_file', arguments: { path: 'hello.ts' } }] },
+      { content: 'The file logs hello.' },
+    ]);
+
+    const events = await collect(agent, 'Inspect hello.ts');
+    expect(client.requests).toHaveLength(3);
+    expect(events.filter((event) => event.type === 'user_message')).toHaveLength(1);
+    expect(events.find((event) => event.type === 'tool_start')).toMatchObject({
+      type: 'tool_start',
+      name: 'read_file',
+      args: { path: 'hello.ts' },
+    });
+    expect(events.at(-2)).toEqual({ type: 'assistant_text', text: 'The file logs hello.' });
+    expect(events.at(-1)).toEqual({ type: 'done' });
+
+    const secondMessages = client.requests[1]!.messages;
+    expect(secondMessages.at(-1)).toMatchObject({ role: 'user', content: INCOMPLETE_CONTINUATION_PROMPT });
+    expect(secondMessages.at(-2)).toMatchObject({
+      role: 'assistant',
+      content: 'Let me read the file first:',
+    });
+  });
+
+  it('caps consecutive automatic continuations for narration-only replies', async () => {
+    const { agent, client } = makeAgent(
+      Array.from({ length: MAX_INCOMPLETE_CONTINUATIONS + 1 }, () => ({
+        content: 'Let me think about it:',
+      })),
+    );
+    const events = await collect(agent, 'Think');
+    expect(client.requests).toHaveLength(MAX_INCOMPLETE_CONTINUATIONS + 1);
+    expect(events.at(-1)).toEqual({ type: 'done' });
+  });
+
+  it('classifies incomplete narration without flagging normal final answers', () => {
+    expect(looksLikeIncompleteNarration('Now let me run tests and build:')).toBe(true);
+    expect(looksLikeIncompleteNarration('I need to add the proper import for rune decoding:')).toBe(
+      true,
+    );
+    expect(looksLikeIncompleteNarration('Let me check the file.')).toBe(true);
+    expect(looksLikeIncompleteNarration('The file now compiles and tests pass.')).toBe(false);
+    expect(looksLikeIncompleteNarration('Let me know if you want me to continue.')).toBe(false);
+    expect(looksLikeIncompleteNarration('Here are the results:\n- a\n- b')).toBe(false);
   });
 
   it('stops after the safety iteration limit without a final answer', async () => {
