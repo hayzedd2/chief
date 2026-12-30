@@ -188,6 +188,7 @@ export function SessionSidebar({
 }: SessionSidebarProps) {
   const newChatTooltip = active ? ACTIVE_RUN_NEW_CHAT_TOOLTIP : null;
   const [avatarGradient] = useState(() => createAvatarGradient());
+  const [recentsOpen, setRecentsOpen] = useState(true);
 
   return (
     <Sidebar collapsible="offcanvas" className="border-[#1f1f1f]">
@@ -225,11 +226,23 @@ export function SessionSidebar({
 
       <SidebarContent>
         <SidebarGroup className="px-3 py-2">
-          <div className="mb-1.5 flex items-center gap-1.5 px-3 py-1.5 text-[13px] font-medium text-[#b3b3b3]">
+          <button
+            type="button"
+            onClick={() => setRecentsOpen((open) => !open)}
+            aria-expanded={recentsOpen}
+            aria-controls="sidebar-recents"
+            className="mb-1.5 flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-[13px] font-medium text-[#b3b3b3] outline-none transition-colors hover:text-[#e4e4e4] focus-visible:text-[#e4e4e4]"
+          >
             <span>Recents</span>
-            <ChevronDown className="size-3.5 text-[#8a8a8a]" aria-hidden="true" />
-          </div>
-          <SidebarGroupContent>
+            <ChevronDown
+              className={cn(
+                'size-3.5 text-[#8a8a8a] transition-transform',
+                !recentsOpen && '-rotate-90',
+              )}
+              aria-hidden="true"
+            />
+          </button>
+          <SidebarGroupContent id="sidebar-recents" hidden={!recentsOpen}>
             {sessions.length === 0 ? (
               <div className="px-3 py-1 text-[14px] text-[#848484]">No chats yet</div>
             ) : (
