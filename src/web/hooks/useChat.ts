@@ -6,6 +6,19 @@ import {
   type SessionSummary,
   type SwitchProjectResult,
 } from '../lib/chat';
+import {
+  completionNotification,
+  getNotificationPermission,
+  isPageInBackground,
+  permissionNotification,
+  readNotificationsEnabled,
+  requestNotificationPermission,
+  shouldShowNotification,
+  showDesktopNotification,
+  testNotificationContent,
+  writeNotificationsEnabled,
+  type NotificationPermissionState,
+} from '../lib/notifications';
 import { projectNameFromPath } from '../lib/project';
 import { parseSessionPath, isSettingsPath, sessionPath } from '../lib/sessionRoute';
 import {
@@ -147,9 +160,16 @@ export function useChat(): ChatController {
   const [shells, setShells] = useState<ShellInfo[]>([]);
   const [shellsLoaded, setShellsLoaded] = useState(false);
   const [shellNotices, setShellNotices] = useState<ShellNotice[]>([]);
+  const [notificationsEnabled, setNotificationsEnabledState] = useState<boolean>(
+    () => readNotificationsEnabled() && getNotificationPermission() === 'granted',
+  );
+  const [notificationPermission, setNotificationPermission] =
+    useState<NotificationPermissionState>(() => getNotificationPermission());
   const hasRunningShell = shells.some((shell) => shell.status === 'running');
 
   const activeRef = useRef(false);
+  const notificationsEnabledRef = useRef(notificationsEnabled);
+  const sessionsRef = useRef<SessionSummary[]>([]);
   const abortRef = useRef<AbortController | null>(null);
   const stoppedRef = useRef(false);
   const currentSessionIdRef = useRef<string | null>(initialSessionRef.current);
@@ -165,6 +185,23 @@ export function useChat(): ChatController {
     debug: [],
     frame: null,
   });
+
+  useEffect(() => {
+    sessionsRef.current = sessions;
+  }, [sessions]);
+
+  useEffect(() => {
+    const syncPermission = (): void => {
+      setNotificationPermission(getNotificationPermission());
+    };
+    syncPermission();
+    window.addEventListener('focus', syncPermission);
+    document.addEventListener('visibilitychange', syncPermission);
+    return () => {
+      window.removeEventListener('focus', syncPermission);
+      document.removeEventListener('visibilitychange', syncPermission);
+    };
+  }, []);
 
   const applyProjectRoot = useCallback((root: string, name?: string): void => {
     projectRootRef.current = root;
@@ -584,6 +621,43 @@ export function useChat(): ChatController {
       let receivedAny = false;
       let receivedUserMessage = false;
       let sessionId = currentSessionIdRef.current;
+      let lastAssistantText = '';
+      let sawError = false;
+
+      const sessionLabel = (): string => {
+        const id = currentSessionIdRef.current;
+        const session = id
+          ? sessionsRef.current.find((item) => item.id === id)
+          : undefined;
+        const title = session?.title.trim();
+        if (title && title !== 'New chat') return title;
+        return prompt.replace(/\s+/g, ' ').trim().slice(0, 60) || 'Current chat';
+      };
+      const canNotify = (): boolean =>
+        shouldShowNotification({
+          enabled: notificationsEnabledRef.current,
+          permission: getNotificationPermission(),
+          inBackground: isPageInBackground(),
+        });
+      const notifyCompletion = (finalText: string, hasError: boolean): void => {
+        if (!canNotify()) return;
+        showDesktopNotification({
+          ...completionNotification({
+            sessionTitle: sessionLabel(),
+            finalText,
+            hasError,
+          }),
+          tag: `chief-completion-${currentSessionIdRef.current ?? 'draft'}`,
+        });
+      };
+      const notifyPermission = (id: string, name: string, preview: string): void => {
+        if (!canNotify()) return;
+        showDesktopNotification({
+          ...permissionNotification(sessionLabel(), name, preview),
+          tag: `chief-permission-${id}`,
+          requireInteraction: true,
+        });
+      };
 
       try {
         if (!sessionId) {
@@ -704,6 +778,15 @@ export function useChat(): ChatController {
             if (event.type === 'interrupted') {
               sawInterrupted = true;
             }
+            if (event.type === 'assistant_text') {
+              lastAssistantText = event.text;
+            }
+            if (event.type === 'error') {
+              sawError = true;
+            }
+            if (event.type === 'permission_request') {
+              notifyPermission(event.id, event.name, event.preview);
+            }
 
             if (event.type === 'tool_start') {
               toolNames.set(event.id, event.name);
@@ -760,6 +843,10 @@ export function useChat(): ChatController {
           ]);
         }
 
+        if (!stoppedRef.current && !sawInterrupted && !controller.signal.aborted) {
+          notifyCompletion(lastAssistantText, sawError);
+        }
+
         if (sawFileChange) {
           void refreshFiles();
         }
@@ -777,6 +864,7 @@ export function useChat(): ChatController {
         }
         const message =
           cause instanceof Error ? cause.message : 'Connection to Chief server failed.';
+        notifyCompletion(message, true);
         setEvents((previous) => [
           ...previous,
           ...(receivedUserMessage ? [] : [{ type: 'user_message' as const, text: prompt }]),
@@ -1047,6 +1135,28 @@ export function useChat(): ChatController {
     setEvents((previous) => [...previous, { type: 'permission_decision', id, decision }]);
   }, []);
 
+  const setNotificationsEnabled = useCallback(async (enabled: boolean): Promise<void> => {
+    if (!enabled) {
+      notificationsEnabledRef.current = false;
+      writeNotificationsEnabled(false);
+      setNotificationsEnabledState(false);
+      return;
+    }
+    const permission = await requestNotificationPermission();
+    setNotificationPermission(permission);
+    const active = permission === 'granted';
+    notificationsEnabledRef.current = active;
+    writeNotificationsEnabled(active);
+    setNotificationsEnabledState(active);
+  }, []);
+
+  const sendTestNotification = useCallback((): void => {
+    showDesktopNotification({
+      ...testNotificationContent(),
+      tag: 'chief-test-notification',
+    });
+  }, []);
+
   return {
     events,
     active,
@@ -1065,6 +1175,10 @@ export function useChat(): ChatController {
     shells,
     shellsLoaded,
     shellNotices,
+    notificationsEnabled,
+    notificationPermission,
+    setNotificationsEnabled,
+    sendTestNotification,
     setModel,
     setThink,
     refreshFiles,
