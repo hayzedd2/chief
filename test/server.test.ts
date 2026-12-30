@@ -381,10 +381,10 @@ describe('session API', () => {
     const defaults = await json(await fetch(`${first.baseUrl}/settings`));
     expect(defaults).toMatchObject({
       permissionMode: 'safe',
-      allowedTools: [],
       defaultThink: false,
       defaultModel: expect.any(String),
     });
+    expect(defaults).not.toHaveProperty('allowedTools');
 
     const invalid = await fetch(`${first.baseUrl}/settings`, {
       method: 'PATCH',
@@ -398,7 +398,6 @@ describe('session API', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         permissionMode: 'ask',
-        allowedTools: ['shell', 'edit_file', 'edit_file'],
         defaultModel: 'custom-model',
         defaultThink: true,
       }),
@@ -407,7 +406,6 @@ describe('session API', () => {
     const updated = await json(updatedResponse);
     expect(updated).toEqual({
       permissionMode: 'ask',
-      allowedTools: ['edit_file', 'shell'],
       defaultModel: 'custom-model',
       defaultThink: true,
     });
@@ -428,35 +426,35 @@ describe('session API', () => {
     });
   });
 
-  it('honors persistently allowed tools in approval decisions', async () => {
+  it('honors the server approval mode in permission decisions', async () => {
     const writeTurn = (file: string): ScriptItem[] => [
       { tool_calls: [{ name: 'write_file', arguments: { path: file, content: 'x' } }] },
       { content: `Wrote ${file}.` },
     ];
     const { baseUrl } = await startServer([
-      ...writeTurn('allowed.txt'),
+      ...writeTurn('trusted.txt'),
       ...writeTurn('prompted.txt'),
     ]);
 
-    const patchSettings = async (allowedTools: string[]) => {
+    const patchMode = async (permissionMode: 'ask' | 'safe' | 'trust') => {
       const response = await fetch(`${baseUrl}/settings`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ permissionMode: 'ask', allowedTools }),
+        body: JSON.stringify({ permissionMode }),
       });
       expect(response.status).toBe(200);
     };
 
-    await patchSettings(['write_file']);
+    await patchMode('trust');
     const session = await createSession(baseUrl);
-    const allowedEvents = await postChat(baseUrl, session.id, 'Write allowed.txt');
-    expect(allowedEvents.some((event) => event.type === 'permission_request')).toBe(false);
-    expect(allowedEvents.find((event) => event.type === 'tool_result')).toMatchObject({
+    const trustedEvents = await postChat(baseUrl, session.id, 'Write trusted.txt');
+    expect(trustedEvents.some((event) => event.type === 'permission_request')).toBe(false);
+    expect(trustedEvents.find((event) => event.type === 'tool_result')).toMatchObject({
       type: 'tool_result',
       ok: true,
     });
 
-    await patchSettings([]);
+    await patchMode('ask');
     const prompts: string[] = [];
     const promptedEvents = await postChat(
       baseUrl,
@@ -485,13 +483,8 @@ describe('session API', () => {
     expect(status).toMatchObject({
       version: '0.1.0',
       dbPath,
-      protectedTools: expect.arrayContaining([
-        'write_file',
-        'edit_file',
-        'delete_path',
-        'shell',
-      ]),
     });
+    expect(status).not.toHaveProperty('protectedTools');
     expect(status.projectRoot).toBe(await realpath(workspace));
     expect(typeof status.logsDir).toBe('string');
     expect(Array.isArray(status.mcpConfigPaths)).toBe(true);

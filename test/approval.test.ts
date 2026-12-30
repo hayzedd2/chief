@@ -16,24 +16,11 @@ describe('approval config', () => {
     expect(requires({ toolName: 'write_file' })).toBe(true);
   });
 
-  it('strict mode asks for everything except persistently allowed tools', () => {
-    const requires = createApproval({
-      mode: 'strict',
-      trustedTools: ['edit_file'],
-    });
-    expect(requires({ toolName: 'edit_file' })).toBe(false);
+  it('strict mode asks for every protected action including safe shell commands', () => {
+    const requires = createApproval({ mode: 'strict' });
+    expect(requires({ toolName: 'edit_file' })).toBe(true);
     expect(requires({ toolName: 'write_file' })).toBe(true);
     expect(requires({ toolName: 'shell', command: 'git status' })).toBe(true);
-  });
-
-  it('interactive mode also honors persistently allowed tools', () => {
-    const requires = createApproval({
-      mode: 'interactive',
-      trustedTools: ['write_file'],
-    });
-    expect(requires({ toolName: 'write_file' })).toBe(false);
-    expect(requires({ toolName: 'shell', command: 'git status' })).toBe(false);
-    expect(requires({ toolName: 'shell', command: 'npm test' })).toBe(true);
   });
 
   it('background mode approves everything', () => {

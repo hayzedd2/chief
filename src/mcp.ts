@@ -588,14 +588,6 @@ export class McpManager {
     return [...this.registeredTools];
   }
 
-  /** Namespaced MCP tool names that require approval. */
-  listProtectedToolNames(): string[] {
-    return this.registeredTools
-      .filter((tool) => tool.needsPermission({}))
-      .map((tool) => tool.name)
-      .sort();
-  }
-
   getStatuses(): McpServerStatus[] {
     return this.serverStatuses.map((status) => ({ ...status }));
   }

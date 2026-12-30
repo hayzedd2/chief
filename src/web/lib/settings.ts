@@ -2,7 +2,6 @@ export type PermissionMode = 'ask' | 'safe' | 'trust';
 
 export interface AppSettings {
   permissionMode: PermissionMode;
-  allowedTools: string[];
   defaultModel: string;
   defaultThink: boolean;
 }
@@ -38,7 +37,6 @@ export interface ServerStatus {
   mcpWarnings: string[];
   skills: SkillStatusInfo[];
   skillDirectories: string[];
-  protectedTools: string[];
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -59,14 +57,12 @@ export function parseAppSettings(value: unknown): AppSettings | null {
   if (!isRecord(value)) return null;
   const mode = value.permissionMode;
   if (mode !== 'ask' && mode !== 'safe' && mode !== 'trust') return null;
-  const allowedTools = readStringArray(value.allowedTools);
   const defaultModel = readString(value.defaultModel);
-  if (!allowedTools || !defaultModel || typeof value.defaultThink !== 'boolean') {
+  if (!defaultModel || typeof value.defaultThink !== 'boolean') {
     return null;
   }
   return {
     permissionMode: mode,
-    allowedTools,
     defaultModel,
     defaultThink: value.defaultThink,
   };
@@ -116,7 +112,6 @@ export function parseServerStatus(value: unknown): ServerStatus | null {
   const mcpConfigPaths = readStringArray(value.mcpConfigPaths);
   const mcpWarnings = readStringArray(value.mcpWarnings);
   const skillDirectories = readStringArray(value.skillDirectories);
-  const protectedTools = readStringArray(value.protectedTools);
   if (
     !version ||
     !projectRoot ||
@@ -125,7 +120,6 @@ export function parseServerStatus(value: unknown): ServerStatus | null {
     !mcpConfigPaths ||
     !mcpWarnings ||
     !skillDirectories ||
-    !protectedTools ||
     !Array.isArray(value.mcpServers) ||
     !Array.isArray(value.skills)
   ) {
@@ -147,6 +141,5 @@ export function parseServerStatus(value: unknown): ServerStatus | null {
     mcpWarnings,
     skills,
     skillDirectories,
-    protectedTools,
   };
 }

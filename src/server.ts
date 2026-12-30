@@ -32,7 +32,6 @@ import {
 import { repairAllSessions, repairInterruptedSession } from './sessions.js';
 import {
   approvalConfigFromSettings,
-  BUILTIN_PROTECTED_TOOLS,
   mergeStoredSettings,
   parseSettingsPatch,
   parseStoredSettings,
@@ -283,14 +282,6 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
     const envApproval = parseApprovalEnv(process.env.CHIEF_APPROVAL);
     if (envApproval.mode === 'background') {
       storedSettings = { ...storedSettings, permissionMode: 'trust' };
-    } else if (envApproval.mode === 'delegated') {
-      const trustedTools = envApproval.trust.filter((entry) => !/\s/.test(entry));
-      if (trustedTools.length > 0) {
-        storedSettings = {
-          ...storedSettings,
-          allowedTools: [...new Set(trustedTools)].sort(),
-        };
-      }
     }
   }
   let currentModel = storedSettings.defaultModel ?? baseModel;
@@ -443,10 +434,6 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
 
       if (method === 'GET' && pathname === '/settings/status') {
         const mcp = await mcpReady;
-        const protectedTools = new Set<string>([
-          ...BUILTIN_PROTECTED_TOOLS,
-          ...mcp.listProtectedToolNames(),
-        ]);
         const skills = discoverSkills(skillDirectories(activeProjectRoot));
         const mcpConfigPaths =
           options?.mcpConfig === false
@@ -470,7 +457,6 @@ export function createChiefServer(options?: ChiefServerOptions): ChiefServer {
             path: skillPath,
           })),
           skillDirectories: skillDirectories(activeProjectRoot),
-          protectedTools: [...protectedTools].sort(),
         });
         return;
       }

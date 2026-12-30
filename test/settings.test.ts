@@ -13,7 +13,6 @@ describe('settings', () => {
     expect(
       parseSettingsPatch({
         permissionMode: 'ask',
-        allowedTools: [' write_file ', 'edit_file', 'write_file'],
         defaultModel: '  llama3.2:3b ',
         defaultThink: true,
       }),
@@ -21,7 +20,6 @@ describe('settings', () => {
       ok: true,
       patch: {
         permissionMode: 'ask',
-        allowedTools: ['edit_file', 'write_file'],
         defaultModel: 'llama3.2:3b',
         defaultThink: true,
       },
@@ -34,12 +32,6 @@ describe('settings', () => {
       error: 'Expected a JSON settings object.',
     });
     expect(parseSettingsPatch({ permissionMode: 'always' })).toMatchObject({
-      ok: false,
-    });
-    expect(parseSettingsPatch({ allowedTools: ['ok', 3] })).toMatchObject({
-      ok: false,
-    });
-    expect(parseSettingsPatch({ allowedTools: [''] })).toMatchObject({
       ok: false,
     });
     expect(parseSettingsPatch({ defaultModel: '   ' })).toMatchObject({
@@ -55,20 +47,17 @@ describe('settings', () => {
     expect(parseStoredSettings('{bad json')).toEqual(defaultStoredSettings());
     expect(parseStoredSettings('{"permissionMode":"trust"}')).toEqual({
       permissionMode: 'trust',
-      allowedTools: [],
     });
     expect(
       parseStoredSettings(
         JSON.stringify({
           permissionMode: 'ask',
-          allowedTools: ['shell'],
           defaultModel: 'custom',
           defaultThink: true,
         }),
       ),
     ).toEqual({
       permissionMode: 'ask',
-      allowedTools: ['shell'],
       defaultModel: 'custom',
       defaultThink: true,
     });
@@ -76,48 +65,26 @@ describe('settings', () => {
 
   it('merges patches and resolves displayed settings', () => {
     const current = defaultStoredSettings();
-    const merged = mergeStoredSettings(current, {
-      permissionMode: 'ask',
-      allowedTools: ['shell'],
-    });
-    expect(merged).toEqual({
-      permissionMode: 'ask',
-      allowedTools: ['shell'],
-    });
+    const merged = mergeStoredSettings(current, { permissionMode: 'ask' });
+    expect(merged).toEqual({ permissionMode: 'ask' });
     expect(
       toAppSettings(merged, { defaultModel: 'qwen3.5:4b', defaultThink: false }),
     ).toEqual({
       permissionMode: 'ask',
-      allowedTools: ['shell'],
       defaultModel: 'qwen3.5:4b',
       defaultThink: false,
     });
   });
 
-  it('maps permission modes and allowed tools to approval configs', () => {
-    expect(
-      approvalConfigFromSettings({
-        permissionMode: 'ask',
-        allowedTools: [],
-      }),
-    ).toEqual({ mode: 'strict' });
-    expect(
-      approvalConfigFromSettings({
-        permissionMode: 'ask',
-        allowedTools: ['edit_file'],
-      }),
-    ).toEqual({ mode: 'strict', trustedTools: ['edit_file'] });
-    expect(
-      approvalConfigFromSettings({
-        permissionMode: 'safe',
-        allowedTools: ['write_file'],
-      }),
-    ).toEqual({ mode: 'interactive', trustedTools: ['write_file'] });
-    expect(
-      approvalConfigFromSettings({
-        permissionMode: 'trust',
-        allowedTools: ['write_file'],
-      }),
-    ).toEqual({ mode: 'background' });
+  it('maps permission modes to approval configs', () => {
+    expect(approvalConfigFromSettings({ permissionMode: 'ask' })).toEqual({
+      mode: 'strict',
+    });
+    expect(approvalConfigFromSettings({ permissionMode: 'safe' })).toEqual({
+      mode: 'interactive',
+    });
+    expect(approvalConfigFromSettings({ permissionMode: 'trust' })).toEqual({
+      mode: 'background',
+    });
   });
 });

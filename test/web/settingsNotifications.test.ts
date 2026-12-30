@@ -11,7 +11,6 @@ vi.mock('@/components/SidebarRevealTrigger', () => ({
 
 const DEFAULT_SETTINGS: AppSettings = {
   permissionMode: 'safe',
-  allowedTools: [],
   defaultModel: 'qwen3.5:4b',
   defaultThink: false,
 };
@@ -47,7 +46,6 @@ const SERVER_STATUS: ServerStatus = {
     },
   ],
   skillDirectories: ['/tmp/project/skills', '/Users/me/.chief/skills'],
-  protectedTools: ['delete_path', 'edit_file', 'shell', 'write_file'],
 };
 
 describe('SettingsPage', () => {
@@ -218,30 +216,6 @@ describe('SettingsPage', () => {
       await Promise.resolve();
     });
     expect(onUpdate).toHaveBeenCalledWith({ permissionMode: 'trust' });
-  });
-
-  it('toggles and clears persistently allowed tools', async () => {
-    const onUpdate = vi.fn(async () => ({ ok: true }));
-    const renderer = render({ onUpdateSettings: onUpdate });
-
-    await act(async () => {
-      switchByLabel(renderer, 'Always allow edit_file').props.onClick();
-      await Promise.resolve();
-    });
-    expect(onUpdate).toHaveBeenCalledWith({ allowedTools: ['edit_file'] });
-
-    onUpdate.mockClear();
-    const rendererWithTools = render({
-      settings: { ...DEFAULT_SETTINGS, allowedTools: ['edit_file'] },
-      onUpdateSettings: onUpdate,
-    });
-    const clear = buttonWithText(rendererWithTools, 'Clear');
-    expect(clear).toBeDefined();
-    await act(async () => {
-      clear!.props.onClick();
-      await Promise.resolve();
-    });
-    expect(onUpdate).toHaveBeenCalledWith({ allowedTools: [] });
   });
 
   it('updates default model and thinking mode', async () => {

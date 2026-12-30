@@ -109,8 +109,6 @@ const NOTIFICATION_TOGGLES: Array<{
   },
 ];
 
-const FALLBACK_PROTECTED_TOOLS = ['write_file', 'edit_file', 'delete_path', 'shell'];
-
 function ToggleSwitch({
   checked,
   disabled = false,
@@ -184,19 +182,11 @@ export function SettingsPage({
         : 'Off. Turn this on to get notified when Chief finishes or needs you while Chief is in the background.';
 
   const permissionMode = settings?.permissionMode ?? 'safe';
-  const allowedTools = settings?.allowedTools ?? [];
   const defaultModel = settings?.defaultModel ?? '';
   const defaultThink = settings?.defaultThink ?? false;
   const modelOptions = Array.from(
     new Set([defaultModel, ...models].filter((model) => model.length > 0)),
   );
-  const protectedTools = Array.from(
-    new Set([
-      ...FALLBACK_PROTECTED_TOOLS,
-      ...(serverStatus?.protectedTools ?? []),
-      ...allowedTools,
-    ]),
-  ).sort();
   const settingsBusy = savingKey !== null;
   const settingsDisabled = !settings || settingsBusy;
 
@@ -232,13 +222,6 @@ export function SettingsPage({
       return;
     }
     void saveSettings('permissionMode', { permissionMode: mode });
-  }
-
-  function toggleAllowedTool(tool: string, next: boolean) {
-    const nextTools = next
-      ? [...new Set([...allowedTools, tool])].sort()
-      : allowedTools.filter((item) => item !== tool);
-    void saveSettings('allowedTools', { allowedTools: nextTools });
   }
 
   function updateNotificationPreference(key: NotificationToggleKey, next: boolean) {
@@ -379,48 +362,10 @@ export function SettingsPage({
               ) : null}
             </div>
 
-            <div className="mt-5 border-t border-[#262626] pt-4">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <h3 className="text-[13px] font-medium text-[#d8d8d8]">
-                    Always allowed tools
-                  </h3>
-                  <p className="mt-1 text-xs leading-5 text-[#8f8f8f]">
-                    Selected tools skip permission prompts in every chat.
-                  </p>
-                </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={!settings || settingsBusy || allowedTools.length === 0}
-                  onClick={() => void saveSettings('allowedTools', { allowedTools: [] })}
-                >
-                  Clear
-                </Button>
-              </div>
-
-              <div className="mt-3 divide-y divide-[#262626] border border-[#262626]">
-                {protectedTools.map((tool) => (
-                  <div
-                    key={tool}
-                    className="flex items-center justify-between gap-3 px-3 py-2"
-                  >
-                    <span className="font-mono text-xs text-[#d4d4d4]">{tool}</span>
-                    <ToggleSwitch
-                      label={`Always allow ${tool}`}
-                      checked={allowedTools.includes(tool)}
-                      disabled={settingsDisabled}
-                      onChange={(next) => toggleAllowedTool(tool, next)}
-                    />
-                  </div>
-                ))}
-              </div>
-              <p className="mt-2 text-xs leading-5 text-[#777777]">
-                “Always allow” choices made on a permission card still last only for the
-                current session.
-              </p>
-            </div>
+            <p className="mt-4 border-t border-[#262626] pt-4 text-xs leading-5 text-[#777777]">
+              “Always allow” choices made on a permission card still last only for the
+              current session.
+            </p>
           </section>
 
           <section className="mt-4 border border-[#2a2a2a] bg-[#1a1a1a] p-4">
