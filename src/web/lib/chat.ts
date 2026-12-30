@@ -1,4 +1,12 @@
-import type { NotificationPermissionState } from './notifications';
+import type {
+  NotificationPermissionState,
+  NotificationPreferences,
+} from './notifications';
+import type {
+  AppSettings,
+  ServerStatus,
+  UpdateSettingsResult,
+} from './settings';
 import type { PermissionDecider, ShellInfo, ShellNotice, UiEvent } from './types';
 
 export const DEFAULT_MODEL = 'qwen3.5:4b';
@@ -12,6 +20,7 @@ export interface ServerConfig {
   active: boolean;
   tokens: number;
   contextSize?: number;
+  settings?: AppSettings;
 }
 
 export interface SwitchProjectResult {
@@ -50,8 +59,16 @@ export interface ChatController {
   shellNotices: ShellNotice[];
   notificationsEnabled: boolean;
   notificationPermission: NotificationPermissionState;
+  notificationPreferences: NotificationPreferences;
   setNotificationsEnabled(enabled: boolean): Promise<void>;
+  updateNotificationPreferences(patch: Partial<NotificationPreferences>): void;
+  resetLocalPreferences(): void;
   sendTestNotification(): void;
+  settings: AppSettings | null;
+  serverStatus: ServerStatus | null;
+  statusLoading: boolean;
+  updateSettings(patch: Partial<AppSettings>): Promise<UpdateSettingsResult>;
+  refreshSettingsStatus(): Promise<void>;
   setModel(model: string): void;
   setThink(think: boolean): void;
   refreshFiles(): Promise<string[]>;

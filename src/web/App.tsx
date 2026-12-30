@@ -15,7 +15,11 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import { useChat } from '@/hooks/useChat';
 import type { TitleStatus } from '@/lib/chat';
 import { groupEvents } from '@/lib/grouping';
-import { loadRecentProjects, rememberRecentProject } from '@/lib/project';
+import {
+  clearRecentProjects,
+  loadRecentProjects,
+  rememberRecentProject,
+} from '@/lib/project';
 import { commitStreamDebugDom, noteStreamDebugRender } from '@/lib/streamDebug';
 import {
   isSettingsPath,
@@ -151,6 +155,17 @@ export default function App() {
     setPage('chat');
   }, [chat.currentSessionId]);
 
+  const handleClearRecentProjects = useCallback(() => {
+    clearRecentProjects();
+    setRecentProjects([]);
+  }, []);
+
+  const handleResetLocalPreferences = useCallback(() => {
+    chat.resetLocalPreferences();
+    clearRecentProjects();
+    setRecentProjects([]);
+  }, [chat]);
+
   useEffect(() => {
     const handlePageChange = () => {
       setPage(isSettingsPath(window.location.pathname) ? 'settings' : 'chat');
@@ -158,6 +173,12 @@ export default function App() {
     window.addEventListener('popstate', handlePageChange);
     return () => window.removeEventListener('popstate', handlePageChange);
   }, []);
+
+  useEffect(() => {
+    if (page === 'settings' && chat.connected) {
+      void chat.refreshSettingsStatus();
+    }
+  }, [page, chat.connected, chat.refreshSettingsStatus]);
 
   const composer = (
     <div className="relative">
@@ -220,8 +241,19 @@ export default function App() {
               onBackToChat={handleBackToChat}
               notificationsEnabled={chat.notificationsEnabled}
               notificationPermission={chat.notificationPermission}
+              notificationPreferences={chat.notificationPreferences}
               onSetNotificationsEnabled={chat.setNotificationsEnabled}
+              onUpdateNotificationPreferences={chat.updateNotificationPreferences}
               onSendTestNotification={chat.sendTestNotification}
+              settings={chat.settings}
+              models={chat.models}
+              onUpdateSettings={chat.updateSettings}
+              serverStatus={chat.serverStatus}
+              statusLoading={chat.statusLoading}
+              onRefreshStatus={chat.refreshSettingsStatus}
+              connected={chat.connected}
+              onClearRecentProjects={handleClearRecentProjects}
+              onResetLocalPreferences={handleResetLocalPreferences}
             />
           ) : (
             <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">

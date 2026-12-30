@@ -1,5 +1,6 @@
 export type ApprovalConfig =
   | { mode: 'interactive' }
+  | { mode: 'strict' }
   | { mode: 'background' }
   | { mode: 'delegated'; trust: string[] };
 
@@ -47,6 +48,8 @@ export function createApproval(
       }
       return true;
     }
+
+    if (config.mode === 'strict') return true;
 
     if (input.toolName === 'shell' && input.command && isSafeShellCommand(input.command)) {
       return false;

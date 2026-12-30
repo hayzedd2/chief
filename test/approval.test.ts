@@ -16,6 +16,13 @@ describe('approval config', () => {
     expect(requires({ toolName: 'write_file' })).toBe(true);
   });
 
+  it('strict mode asks for every protected action including safe shell commands', () => {
+    const requires = createApproval({ mode: 'strict' });
+    expect(requires({ toolName: 'edit_file' })).toBe(true);
+    expect(requires({ toolName: 'write_file' })).toBe(true);
+    expect(requires({ toolName: 'shell', command: 'git status' })).toBe(true);
+  });
+
   it('background mode approves everything', () => {
     const requires = createApproval({ mode: 'background' });
     expect(requires({ toolName: 'shell', command: 'npm install' })).toBe(false);

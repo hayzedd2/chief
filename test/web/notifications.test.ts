@@ -1,14 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   completionNotification,
+  DEFAULT_NOTIFICATION_PREFERENCES,
   getNotificationPermission,
   isPageInBackground,
+  LEGACY_NOTIFICATIONS_PREF_KEY,
+  NOTIFICATIONS_PREF_KEY,
   permissionNotification,
+  playNotificationSound,
+  questionNotification,
+  readNotificationPreferences,
   readNotificationsEnabled,
   requestNotificationPermission,
+  resetNotificationPreferences,
+  shellNotification,
+  shouldNotifyForEvent,
   shouldShowNotification,
   showDesktopNotification,
   testNotificationContent,
+  writeNotificationPreferences,
   writeNotificationsEnabled,
 } from '../../src/web/lib/notifications';
 
@@ -76,6 +86,62 @@ describe('notification helpers', () => {
     expect(readNotificationsEnabled()).toBe(false);
   });
 
+  it('reads structured preferences, migrates legacy keys, and resets them', () => {
+    const storage = createMemoryStorage();
+    storage.setItem(LEGACY_NOTIFICATIONS_PREF_KEY, 'true');
+    setGlobal('window', { localStorage: storage });
+    expect(readNotificationPreferences()).toEqual({
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      enabled: true,
+    });
+
+    const next = {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      enabled: true,
+      onQuestion: false,
+      sound: true,
+    };
+    writeNotificationPreferences(next);
+    expect(readNotificationPreferences()).toEqual(next);
+    expect(storage.getItem(LEGACY_NOTIFICATIONS_PREF_KEY)).toBeNull();
+    expect(storage.getItem(NOTIFICATIONS_PREF_KEY)).not.toBeNull();
+
+    expect(resetNotificationPreferences()).toEqual(DEFAULT_NOTIFICATION_PREFERENCES);
+    expect(readNotificationPreferences()).toEqual(DEFAULT_NOTIFICATION_PREFERENCES);
+  });
+
+  it('filters notification events by preference', () => {
+    const preferences = {
+      ...DEFAULT_NOTIFICATION_PREFERENCES,
+      enabled: true,
+      onQuestion: false,
+    };
+    expect(
+      shouldNotifyForEvent({
+        preferences,
+        event: 'complete',
+        permission: 'granted',
+        inBackground: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldNotifyForEvent({
+        preferences,
+        event: 'question',
+        permission: 'granted',
+        inBackground: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldNotifyForEvent({
+        preferences,
+        event: 'permission',
+        permission: 'granted',
+        inBackground: false,
+      }),
+    ).toBe(false);
+  });
+
   it('only shows notifications when enabled, granted, and in the background', () => {
     expect(
       shouldShowNotification({ enabled: true, permission: 'granted', inBackground: true }),
@@ -132,6 +198,28 @@ describe('notification helpers', () => {
       title: 'Chief stopped with an error',
       body: 'Long session title',
     });
+
+    expect(questionNotification('Fix login bug', 'Which branch should I use?')).toEqual({
+      title: 'Chief has a question',
+      body: 'Fix login bug — Which branch should I use?',
+    });
+
+    expect(
+      shellNotification({
+        sessionTitle: 'Fix login bug',
+        command: 'npm run dev',
+        status: 'failed',
+        exitCode: 2,
+      }),
+    ).toEqual({
+      title: 'Shell failed',
+      body: 'Fix login bug — npm run dev (exit 2)',
+    });
+  });
+
+  it('does not crash when audio is unavailable', () => {
+    setGlobal('window', {});
+    expect(() => playNotificationSound()).not.toThrow();
   });
 
   it('requests permission only when it has not been decided yet', async () => {
